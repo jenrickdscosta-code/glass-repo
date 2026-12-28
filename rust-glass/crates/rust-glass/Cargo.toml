@@ -1,0 +1,43 @@
+[package]
+name = "rust-glass"
+description = "GPU rendered Liquid Glass style UI framework with an immediate mode API"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/rust-glass"
+readme = "../../README.md"
+keywords = ["gui", "ui", "glass", "wgpu", "immediate-mode"]
+categories = ["gui", "graphics"]
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+winit = "0.30.13"
+accesskit = "0.25.2"
+accesskit_winit = "0.34.2"
+cosmic-text = "0.19"
+zeno = "0.3.3"
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1"
+unicode-segmentation = "1"
+log = "0.4"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = { version = "3", default-features = false }
+
+# GPU timing on Macs without timestamp queries. wgpu uses the same crates.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLCommandBuffer", "MTLCommandQueue", "MTLDevice", "MTLEvent", "objc2-core-foundation"] }
+
+# Android: GameActivity for proper soft keyboard input, Vulkan with a GLES
+# fallback, and AccessKit's Android adapter.
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "gles", "wgsl"] }
+winit = { version = "0.30.13", features = ["android-game-activity"] }
+android-activity = { version = "0.6.1", features = ["game-activity"] }
+accesskit_winit = { version = "0.34.2", features = ["accesskit_android"] }
+jni = "0.22"
+android_logger = "0.15"
+libc = "0.2"

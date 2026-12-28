@@ -1,0 +1,15 @@
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rust-glass = { path = "../../crates/rust-glass" }
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"

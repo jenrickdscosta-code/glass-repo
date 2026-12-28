@@ -1,0 +1,53 @@
+use crate::{AppEntry, Launcher};
+use jni::objects::JObject;
+use jni::{JValue, JavaVM};
+use rust_glass::Options;
+use rust_glass::android_activity::AndroidApp;
+
+fn open(app: &AndroidApp, package: &str) {
+    // SAFETY: android-activity keeps the VM and activity alive while we run.
+    let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let out: Result<(), jni::errors::Error> = vm.attach_current_thread(|env| {
+        // SAFETY: a global reference held by android-activity.
+        let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        let s = env.new_string(package)?;
+        env.call_method(&activity, jni::jni_str!("openApp"), jni::jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&s)])?;
+        Ok(())
+    });
+    if let Err(e) = out {
+        log::warn!("open {package}: {e}");
+    }
+}
+
+#[unsafe(no_mangle)]
+fn android_main(app: AndroidApp) {
+    // LauncherActivity writes these before this library starts.
+    let dir = app.internal_data_path().unwrap_or_default();
+    let apps = std::fs::read_to_string(dir.join("apps.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(package, name)| AppEntry {
+            search: name.to_lowercase(),
+            short: name.chars().take(12).collect(),
+            package: package.into(),
+            name: name.into(),
+            icon: std::fs::read(dir.join(format!("{package}.rgba"))).unwrap_or_default(),
+            image: None,
+        })
+        .collect();
+    let handle = app.clone();
+    let prefs = dir.join("prefs.txt");
+    let saved = std::fs::read_to_string(&prefs).unwrap_or_default();
+    let launcher = Launcher::new(
+        apps,
+        saved,
+        Box::new(move |p| open(&handle, p)),
+        Box::new(move |s| {
+            let _ = std::fs::write(&prefs, s);
+        }),
+    );
+    if let Err(e) = rust_glass::run(app, Options::default(), launcher) {
+        log::error!("{e}");
+    }
+}

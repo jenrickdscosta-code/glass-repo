@@ -7,6 +7,14 @@
     <!-- The apps that act on selected text (Translate...), listed in the text
          toolbar as in any text field. -->
     <queries>
+        <!-- The apps for the dock. -->
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

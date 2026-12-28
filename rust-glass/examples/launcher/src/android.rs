@@ -36,11 +36,17 @@ fn android_main(app: AndroidApp) {
             image: None,
         })
         .collect();
+    let dock = std::fs::read_to_string(dir.join("dock.tsv"))
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect();
     let handle = app.clone();
     let prefs = dir.join("prefs.txt");
     let saved = std::fs::read_to_string(&prefs).unwrap_or_default();
     let launcher = Launcher::new(
         apps,
+        dock,
         saved,
         Box::new(move |p| open(&handle, p)),
         Box::new(move |s| {

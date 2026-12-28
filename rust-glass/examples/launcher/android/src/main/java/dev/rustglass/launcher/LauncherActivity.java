@@ -6,6 +6,7 @@ import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
+import android.net.Uri;
 import android.provider.Settings;
 import android.os.Bundle;
 import dev.rustglass.GlassActivity;
@@ -14,6 +15,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -21,6 +23,7 @@ public class LauncherActivity extends GlassActivity {
     @Override
     protected void onCreate(Bundle state) {
         writeApps();
+        writeDock();
         super.onCreate(state);
     }
 
@@ -51,6 +54,36 @@ public class LauncherActivity extends GlassActivity {
             }
         } catch (IOException e) {
             android.util.Log.e("launcher", "cannot list apps", e);
+        }
+    }
+
+    /** The phone's own dialer, browser, messages and music apps, one per line. */
+    private void writeDock() {
+        Intent[] wanted = {
+            new Intent(Intent.ACTION_DIAL),
+            new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")),
+            new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING),
+            new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC),
+        };
+        PackageManager pm = getPackageManager();
+        try (PrintWriter list = new PrintWriter(getFilesDir() + "/dock.tsv", "UTF-8")) {
+            for (Intent want : wanted) {
+                // The default app first, then any other that can do the job.
+                List<ResolveInfo> found = new ArrayList<>();
+                ResolveInfo preferred = pm.resolveActivity(want, PackageManager.MATCH_DEFAULT_ONLY);
+                if (preferred != null) found.add(preferred);
+                found.addAll(pm.queryIntentActivities(want, 0));
+                for (ResolveInfo r : found) {
+                    String pkg = r.activityInfo.packageName;
+                    // Skips the system's "open with" chooser, which cannot be launched.
+                    if (pm.getLaunchIntentForPackage(pkg) != null) {
+                        list.println(pkg);
+                        break;
+                    }
+                }
+            }
+        } catch (IOException e) {
+            android.util.Log.e("launcher", "cannot write the dock", e);
         }
     }
 

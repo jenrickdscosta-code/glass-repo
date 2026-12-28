@@ -22,6 +22,8 @@ const WALL: (u32, u32) = (360, 780);
 
 pub struct Launcher {
     apps: Vec<AppEntry>,
+    /// Packages shown in the dock on Home.
+    dock: Vec<String>,
     query: String,
     tab: usize,
     wallpaper: usize,
@@ -35,13 +37,13 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new(apps: Vec<AppEntry>, saved: String, open: Box<dyn FnMut(&str)>, save: Box<dyn FnMut(String)>) -> Self {
+    pub fn new(apps: Vec<AppEntry>, dock: Vec<String>, saved: String, open: Box<dyn FnMut(&str)>, save: Box<dyn FnMut(String)>) -> Self {
         let mut s = saved.split_whitespace();
         let wallpaper = s.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(art::WALLPAPERS.len() - 1);
         let appearance = s.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(2);
         let tint = s.next().and_then(|v| v.parse().ok());
         Self {
-            apps, query: String::new(), tab: 0, wallpaper, shown: None, appearance, tint,
+            apps, dock, query: String::new(), tab: 0, wallpaper, shown: None, appearance, tint,
             open, save, saved: (wallpaper, appearance, tint),
         }
     }
@@ -100,6 +102,33 @@ impl Launcher {
         }
     }
 
+    /// The iOS dock: up to four icons without labels on one glass panel.
+    fn dock(&mut self, ctx: &mut Context, rect: Rect) {
+        let layer = ctx.layer(Id::new("favourites"), Order::Bar);
+        let mut glass = Glass::new(rect, Corner::Radius(34.0), ctx.theme.regular);
+        ctx.prepare_glass(Id::new("favourites glass"), &mut glass, true);
+        ctx.painter(layer, Rect::EVERYTHING).glass(&glass);
+        // Four fixed places, with equal space around each icon.
+        let size = 60.0f32.min((rect.width() - 40.0) / 4.0);
+        let gap = (rect.width() - 4.0 * size) / 5.0;
+        let apps = self.dock.iter().filter_map(|p| self.apps.iter().find(|a| &a.package == p));
+        for (i, app) in apps.take(4).enumerate() {
+            let min = vec2(rect.min.x + gap + i as f32 * (size + gap), rect.min.y + (rect.height() - size) / 2.0);
+            let icon = Rect::from_min_size(min, vec2(size, size));
+            let id = Id::new(("favourite", i));
+            let response = ctx.interact(id, icon, Rect::EVERYTHING, layer, Sense::Click);
+            if response.clicked() {
+                (self.open)(&app.package);
+            }
+            ctx.access_label(id, app.name.as_str());
+            if let Some(image) = app.image {
+                let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
+                let tint = if response.held { Color::gray(0.6) } else { Color::WHITE };
+                ctx.painter(layer, Rect::EVERYTHING).image(icon, size * 0.23, image, uv, tint);
+            }
+        }
+    }
+
     fn home(&mut self, ui: &mut Ui) {
         ui.heading("Home");
         let first: Vec<usize> = (0..self.apps.len().min(9)).collect();
@@ -152,6 +181,13 @@ impl App for Launcher {
         self.background(ctx);
         let mut area = safe.shrink(16.0);
         area.max.y -= 84.0;
+        if self.tab == 0 {
+            // Above the tab bar.
+            let min = vec2(safe.min.x + 10.0, safe.max.y - 180.0);
+            let dock = Rect::from_min_size(min, vec2(safe.width() - 20.0, 92.0));
+            area.max.y = dock.min.y - 12.0;
+            self.dock(ctx, dock);
+        }
         region(ctx, "page", area, |ui| {
             let id = ["home", "apps", "settings"][self.tab.min(2)];
             ScrollArea::new().id(id).hide_bars().show(ui, |ui| match self.tab {

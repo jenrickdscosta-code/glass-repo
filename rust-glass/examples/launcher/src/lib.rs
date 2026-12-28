@@ -16,7 +16,7 @@ pub struct AppEntry {
     pub short: String,
 }
 
-const ICON: u32 = 96;
+const ICON: u32 = 144;
 // The pages from left to right.
 const CUSTOMIZE: usize = 0;
 const HOME: usize = 1;
@@ -118,15 +118,15 @@ impl Launcher {
         }
     }
 
-    /// A grid of apps. Tiles are flat fills, not glass: glass is by far the
-    /// most costly thing to draw. Tiles off screen are not drawn at all.
+    /// A grid of apps as on an iPhone: four columns of icons with white
+    /// labels. Icons off screen are not drawn at all.
     fn grid(&mut self, ui: &mut Ui, shown: &[usize]) {
-        for row in shown.chunks(3) {
+        for row in shown.chunks(4) {
             ui.horizontal(|ui| {
-                let w = (ui.available_width() - 2.0 * ui.spacing) / 3.0;
+                let w = (ui.available_width() - 3.0 * ui.spacing) / 4.0;
                 for &i in row {
                     let a = &self.apps[i];
-                    let cell = ui.allocate_response(vec2(w, 100.0), Sense::Click);
+                    let cell = ui.allocate_response(vec2(w, 88.0), Sense::Click);
                     let r = cell.rect;
                     if cell.clicked() && self.tap {
                         (self.open)(&a.package);
@@ -136,17 +136,19 @@ impl Launcher {
                     }
                     let x = (r.min.x + r.max.x) / 2.0;
                     let text = ui.layout_text(&a.short, &TextStyle::new(12.0));
-                    let color = ui.ctx.theme.text_color();
-                    let fill = if ui.ctx.theme.dark { Color::BLACK } else { Color::WHITE };
                     let mut p = ui.painter();
-                    p.fill(r, Corner::Radius(26.0), Color { a: 0.35, ..fill });
                     if let Some(img) = a.image {
                         let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
-                        let icon = Rect::from_min_size(vec2(x - 28.0, r.min.y + 12.0), vec2(56.0, 56.0));
-                        p.image(icon, 14.0, img, uv, Color::WHITE);
+                        let size = 62.0f32.min(w);
+                        let icon = Rect::from_min_size(vec2(x - size / 2.0, r.min.y + 4.0), vec2(size, size));
+                        let tint = if cell.held { Color::gray(0.6) } else { Color::WHITE };
+                        p.image(icon, size * 0.23, img, uv, tint);
                     }
-                    let label = Rect::from_min_size(vec2(r.min.x, r.min.y + 74.0), vec2(w, 18.0));
-                    p.text_centered(label, &text, color, 1.0);
+                    let label = Rect::from_min_size(vec2(r.min.x, r.min.y + 69.0), vec2(w, 16.0));
+                    // A soft shadow keeps white text readable on light wallpapers.
+                    let shadow = Rect::from_min_size(label.min + vec2(0.0, 1.0), vec2(w, 16.0));
+                    p.text_centered(shadow, &text, Color::black(0.45), 1.0);
+                    p.text_centered(label, &text, Color::WHITE, 1.0);
                 }
             });
         }
@@ -180,8 +182,11 @@ impl Launcher {
     }
 
     fn home(&mut self, ui: &mut Ui) {
-        ui.heading("Home");
-        let first: Vec<usize> = (0..self.apps.len().min(9)).collect();
+        // Five rows of the apps that are not in the dock already.
+        let first: Vec<usize> = (0..self.apps.len())
+            .filter(|&i| !self.dock.contains(&self.apps[i].package))
+            .take(20)
+            .collect();
         self.grid(ui, &first);
     }
 

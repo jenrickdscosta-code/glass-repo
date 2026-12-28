@@ -29,7 +29,7 @@ fn android_main(app: AndroidApp) {
         .filter_map(|l| l.split_once('\t'))
         .map(|(package, name)| AppEntry {
             search: name.to_lowercase(),
-            short: name.chars().take(12).collect(),
+            short: name.chars().take(11).collect(),
             package: package.into(),
             name: name.into(),
             icon: std::fs::read(dir.join(format!("{package}.rgba"))).unwrap_or_default(),

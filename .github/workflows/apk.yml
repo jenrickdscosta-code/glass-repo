@@ -12,7 +12,6 @@ jobs:
       - run: rustup target add armv7-linux-androideabi aarch64-linux-android
       - run: cargo install cargo-ndk
       - run: unzip -q glass-launcher.zip
-      - run: sed -i 's/Options::default()/rust_glass::Options::default()/' rust-glass/examples/launcher/src/android.rs
       - run: chmod +x rust-glass/examples/launcher/android/gradlew
       - run: bash rust-glass/examples/launcher/build.sh
       - uses: actions/upload-artifact@v4

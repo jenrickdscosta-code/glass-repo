@@ -7,7 +7,6 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
-import android.provider.Settings;
 import android.os.Bundle;
 import dev.rustglass.GlassActivity;
 import java.io.File;
@@ -89,9 +88,7 @@ public class LauncherActivity extends GlassActivity {
 
     public void openApp(String pkg) {
         runOnUiThread(() -> {
-            Intent i = pkg.equals("settings:")
-                    ? new Intent(Settings.ACTION_SETTINGS)
-                    : getPackageManager().getLaunchIntentForPackage(pkg);
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
             if (i != null) startActivity(i);
         });
     }

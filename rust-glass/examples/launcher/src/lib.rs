@@ -1,5 +1,6 @@
-//! A liquid glass launcher: home, apps and settings behind a glass dock.
-use rust_glass::Quality;
+//! A liquid glass launcher. Home is in the middle: swipe left for the apps,
+//! right to customize the glass.
+use rust_glass::{Material, Quality};
 use rust_glass::prelude::*;
 
 mod art;
@@ -16,7 +17,12 @@ pub struct AppEntry {
 }
 
 const ICON: u32 = 96;
-const DOCK: [(Icon, &str); 3] = [(Icon::Home, "Home"), (Icon::Grid, "Apps"), (Icon::Gear, "Settings")];
+// The pages from left to right.
+const CUSTOMIZE: usize = 0;
+const HOME: usize = 1;
+const APPS: usize = 2;
+/// How far a finger travels sideways to turn the page, in points.
+const SWIPE: f32 = 60.0;
 /// The wallpaper is soft, so a small one looks the same and starts much sooner.
 const WALL: (u32, u32) = (360, 780);
 
@@ -25,15 +31,25 @@ pub struct Launcher {
     /// Packages shown in the dock on Home.
     dock: Vec<String>,
     query: String,
-    tab: usize,
+    page: usize,
+    /// Controls that are dragged sideways: a finger that starts on one does
+    /// not turn the page.
+    controls: Vec<Rect>,
+    /// The finger has not moved far enough to be anything but a tap.
+    tap: bool,
+    /// The glass as the theme made it, before the sliders.
+    glass: Option<Material>,
+    /// Strength of the blur and of the bend at the edges, 1 is unchanged.
+    blur: f32,
+    bend: f32,
     wallpaper: usize,
     shown: Option<(usize, ImageId)>,
     appearance: usize,
     tint: Option<f32>,
-    /// Sends "package" or "settings:" to Android.
+    /// Sends a package name to Android.
     open: Box<dyn FnMut(&str)>,
     save: Box<dyn FnMut(String)>,
-    saved: (usize, usize, Option<f32>),
+    saved: String,
 }
 
 impl Launcher {
@@ -42,9 +58,43 @@ impl Launcher {
         let wallpaper = s.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(art::WALLPAPERS.len() - 1);
         let appearance = s.next().and_then(|v| v.parse().ok()).unwrap_or(0).min(2);
         let tint = s.next().and_then(|v| v.parse().ok());
-        Self {
-            apps, dock, query: String::new(), tab: 0, wallpaper, shown: None, appearance, tint,
-            open, save, saved: (wallpaper, appearance, tint),
+        let mut strength = || s.next().and_then(|v| v.parse().ok()).unwrap_or(1.0f32).clamp(0.0, 2.0);
+        let (blur, bend) = (strength(), strength());
+        let mut launcher = Self {
+            apps, dock, query: String::new(), page: HOME, controls: Vec::new(), tap: true, glass: None,
+            blur, bend, wallpaper, shown: None, appearance, tint, open, save, saved: String::new(),
+        };
+        launcher.saved = launcher.preferences();
+        launcher
+    }
+
+    fn preferences(&self) -> String {
+        let tint = self.tint.map_or("-".into(), |t| t.to_string());
+        format!("{} {} {tint} {} {}", self.wallpaper, self.appearance, self.blur, self.bend)
+    }
+
+    /// Turns the page when a finger lifts after a sideways swipe.
+    fn swipe(&mut self, ctx: &mut Context) {
+        let input = &ctx.input;
+        let start = input.press_origin;
+        let moved = input.pointer.map_or(Vec2::ZERO, |p| p - start);
+        if input.pressed {
+            self.tap = true;
+        }
+        if moved.length() > 12.0 && (input.down || input.released) {
+            self.tap = false;
+        }
+        if !input.released
+            || moved.x.abs() < SWIPE
+            || moved.x.abs() < 2.0 * moved.y.abs()
+            || self.controls.iter().any(|r| r.contains(start))
+        {
+            return;
+        }
+        let next = if moved.x < 0.0 { (self.page + 1).min(APPS) } else { self.page.saturating_sub(1) };
+        if next != self.page {
+            self.page = next;
+            ctx.set_focus(None);
         }
     }
 
@@ -78,7 +128,7 @@ impl Launcher {
                     let a = &self.apps[i];
                     let cell = ui.allocate_response(vec2(w, 100.0), Sense::Click);
                     let r = cell.rect;
-                    if cell.clicked() {
+                    if cell.clicked() && self.tap {
                         (self.open)(&a.package);
                     }
                     if r.max.y < ui.clip.min.y || r.min.y > ui.clip.max.y {
@@ -106,7 +156,7 @@ impl Launcher {
     fn dock(&mut self, ctx: &mut Context, rect: Rect) {
         let layer = ctx.layer(Id::new("favourites"), Order::Bar);
         let mut glass = Glass::new(rect, Corner::Radius(34.0), ctx.theme.regular);
-        ctx.prepare_glass(Id::new("favourites glass"), &mut glass, true);
+        ctx.prepare_glass(Id::new("favourites glass"), &mut glass, false);
         ctx.painter(layer, Rect::EVERYTHING).glass(&glass);
         // Four fixed places, with equal space around each icon.
         let size = 60.0f32.min((rect.width() - 40.0) / 4.0);
@@ -117,7 +167,7 @@ impl Launcher {
             let icon = Rect::from_min_size(min, vec2(size, size));
             let id = Id::new(("favourite", i));
             let response = ctx.interact(id, icon, Rect::EVERYTHING, layer, Sense::Click);
-            if response.clicked() {
+            if response.clicked() && self.tap {
                 (self.open)(&app.package);
             }
             ctx.access_label(id, app.name.as_str());
@@ -136,28 +186,50 @@ impl Launcher {
     }
 
     fn apps(&mut self, ui: &mut Ui) {
-        ui.add(TextEdit::new(&mut self.query).hint("Search apps"));
+        let search = ui.add(TextEdit::new(&mut self.query).hint("Search apps"));
+        self.controls.push(search.rect);
         let q = self.query.to_lowercase();
         let shown: Vec<usize> =
             (0..self.apps.len()).filter(|&i| self.apps[i].search.contains(&q)).collect();
         self.grid(ui, &shown);
     }
 
-    fn settings(&mut self, ui: &mut Ui) {
-        ui.heading("Appearance");
-        ui.label("Glass: clear to tinted");
+    fn customize(&mut self, ui: &mut Ui) {
+        ui.heading("Liquid Glass");
+        let width = ui.available_width();
+        ui.label("Clear to tinted");
         let mut tint = ui.ctx.theme.glass_tint;
-        if ui.slider(&mut tint, 0.0..=1.0).changed() {
+        let response = ui.slider(&mut tint, 0.0..=1.0);
+        self.controls.push(response.rect);
+        if response.changed() {
             self.tint = Some(tint);
             ui.ctx.theme.glass_tint = tint;
         }
-        let width = ui.available_width();
-        ui.add(Segmented::new(&mut self.appearance, &["Auto", "Light", "Dark"]).width(width));
+        ui.label("Blur");
+        let response = ui.slider(&mut self.blur, 0.0..=2.0);
+        self.controls.push(response.rect);
+        ui.label("Edge bending");
+        let response = ui.slider(&mut self.bend, 0.0..=2.0);
+        self.controls.push(response.rect);
+        let response = ui.add(Segmented::new(&mut self.appearance, &["Auto", "Light", "Dark"]).width(width));
+        self.controls.push(response.rect);
         ui.label("Wallpaper");
         let names: Vec<&str> = art::WALLPAPERS.iter().map(|w| w.name).collect();
         ComboBox::new(&mut self.wallpaper, &names).width(width).show(ui);
-        if ui.button("Phone settings").clicked() {
-            (self.open)("settings:");
+        if ui.button("Reset glass").clicked() && self.tap {
+            (self.blur, self.bend, self.tint) = (1.0, 1.0, None);
+            ui.ctx.theme.glass_tint = rust_glass::Theme::DEFAULT_GLASS_TINT;
+        }
+    }
+
+    /// Three dots that show which page this is.
+    fn dots(&self, ctx: &mut Context, center: Vec2) {
+        let layer = ctx.layer(Id::new("dots"), Order::Bar);
+        let mut p = ctx.painter(layer, Rect::EVERYTHING);
+        for i in CUSTOMIZE..=APPS {
+            let at = center + vec2((i as f32 - HOME as f32) * 16.0, 0.0);
+            let dot = Rect::from_center_size(at, vec2(8.0, 8.0));
+            p.fill(dot, Corner::Capsule, Color::WHITE.alpha(if i == self.page { 1.0 } else { 0.45 }));
         }
     }
 }
@@ -178,31 +250,43 @@ impl App for Launcher {
 
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
         let safe = ctx.safe_area;
+        self.swipe(ctx);
+        let base = self.glass.get_or_insert_with(|| ctx.theme.regular.clone()).clone();
+        ctx.theme.regular = base;
+        ctx.theme.regular.blur *= self.blur;
+        ctx.theme.regular.refraction *= self.bend;
         self.background(ctx);
+
+        let min = vec2(safe.min.x + 10.0, safe.max.y - 102.0);
+        let dock = Rect::from_min_size(min, vec2(safe.width() - 20.0, 92.0));
         let mut area = safe.shrink(16.0);
-        area.max.y -= 84.0;
-        if self.tab == 0 {
-            // Above the tab bar.
-            let min = vec2(safe.min.x + 10.0, safe.max.y - 180.0);
-            let dock = Rect::from_min_size(min, vec2(safe.width() - 20.0, 92.0));
-            area.max.y = dock.min.y - 12.0;
+        // The dock is on Home, and on the customize page to preview the glass.
+        area.max.y = if self.page == APPS { safe.max.y - 36.0 } else { dock.min.y - 30.0 };
+        if self.page == APPS {
+            self.dots(ctx, vec2((safe.min.x + safe.max.x) / 2.0, safe.max.y - 18.0));
+        } else {
+            self.dots(ctx, vec2((safe.min.x + safe.max.x) / 2.0, dock.min.y - 14.0));
             self.dock(ctx, dock);
         }
+
+        // A new page slides in from its side.
+        let at = ctx.animate(Id::new("turn"), self.page as f32, Tuning::new(0.3, 1.0));
+        let shift = vec2((self.page as f32 - at) * safe.width(), 0.0);
+        let area = Rect::from_min_size(area.min + shift, vec2(area.width(), area.height()));
+        self.controls.clear();
         region(ctx, "page", area, |ui| {
-            let id = ["home", "apps", "settings"][self.tab.min(2)];
-            ScrollArea::new().id(id).hide_bars().show(ui, |ui| match self.tab {
-                0 => self.home(ui),
-                1 => self.apps(ui),
-                _ => self.settings(ui),
+            let id = ["customize", "home", "apps"][self.page];
+            ScrollArea::new().id(id).hide_bars().show(ui, |ui| match self.page {
+                CUSTOMIZE => self.customize(ui),
+                HOME => self.home(ui),
+                _ => self.apps(ui),
             });
         });
-        let center = vec2((safe.min.x + safe.max.x) / 2.0, safe.max.y - 42.0);
-        TabBar::new(&mut self.tab, &DOCK).max_width(safe.width() - 24.0).show_at(ctx, Id::new("dock"), center);
-        let now = (self.wallpaper, self.appearance, self.tint);
+
+        let now = self.preferences();
         if now != self.saved {
-            self.saved = now;
-            let tint = self.tint.map(|t| t.to_string()).unwrap_or_default();
-            (self.save)(format!("{} {} {tint}", self.wallpaper, self.appearance));
+            self.saved = now.clone();
+            (self.save)(now);
         }
     }
 }

@@ -4,6 +4,8 @@ use rust_glass::{Material, Quality};
 use rust_glass::prelude::*;
 
 mod art;
+mod island;
+pub use island::Island;
 
 pub struct AppEntry {
     pub package: String,
@@ -42,6 +44,7 @@ pub struct Launcher {
     /// Strength of the blur and of the bend at the edges, 1 is unchanged.
     blur: f32,
     bend: f32,
+    pub island: Island,
     wallpaper: usize,
     shown: Option<(usize, ImageId)>,
     appearance: usize,
@@ -60,9 +63,10 @@ impl Launcher {
         let tint = s.next().and_then(|v| v.parse().ok());
         let mut strength = || s.next().and_then(|v| v.parse().ok()).unwrap_or(1.0f32).clamp(0.0, 2.0);
         let (blur, bend) = (strength(), strength());
+        let island = Island::new(s.next().and_then(|v| v.parse().ok()).unwrap_or(0));
         let mut launcher = Self {
             apps, dock, query: String::new(), page: HOME, controls: Vec::new(), tap: true, glass: None,
-            blur, bend, wallpaper, shown: None, appearance, tint, open, save, saved: String::new(),
+            blur, bend, island, wallpaper, shown: None, appearance, tint, open, save, saved: String::new(),
         };
         launcher.saved = launcher.preferences();
         launcher
@@ -70,7 +74,8 @@ impl Launcher {
 
     fn preferences(&self) -> String {
         let tint = self.tint.map_or("-".into(), |t| t.to_string());
-        format!("{} {} {tint} {} {}", self.wallpaper, self.appearance, self.blur, self.bend)
+        let island = self.island.style;
+        format!("{} {} {tint} {} {} {island}", self.wallpaper, self.appearance, self.blur, self.bend)
     }
 
     /// Turns the page when a finger lifts after a sideways swipe.
@@ -83,6 +88,10 @@ impl Launcher {
         }
         if moved.length() > 12.0 && (input.down || input.released) {
             self.tap = false;
+        }
+        if self.island.closing(input) {
+            self.tap = false;
+            return;
         }
         if !input.released
             || moved.x.abs() < SWIPE
@@ -225,6 +234,15 @@ impl Launcher {
             (self.blur, self.bend, self.tint) = (1.0, 1.0, None);
             ui.ctx.theme.glass_tint = rust_glass::Theme::DEFAULT_GLASS_TINT;
         }
+        ui.heading("Dynamic Island");
+        let response = ui.add(Segmented::new(&mut self.island.style, &island::STYLES).width(width));
+        self.controls.push(response.rect);
+        if !self.island.access {
+            ui.label("To show your music:");
+            if ui.button("Allow notification access").clicked() && self.tap {
+                (self.open)("notifications:");
+            }
+        }
     }
 
     /// Three dots that show which page this is.
@@ -287,6 +305,10 @@ impl App for Launcher {
                 _ => self.apps(ui),
             });
         });
+
+        self.island.show(ctx, &self.apps, &mut *self.open, self.tap);
+        // A swipe that starts on the island does not turn the page.
+        self.controls.push(self.island.rect);
 
         let now = self.preferences();
         if now != self.saved {

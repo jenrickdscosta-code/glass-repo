@@ -1,6 +1,8 @@
 package dev.rustglass.launcher;
 
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -8,7 +10,15 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.MediaMetadata;
+import android.media.session.MediaController;
+import android.media.session.MediaSessionManager;
+import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
 import dev.rustglass.GlassActivity;
@@ -117,9 +127,108 @@ public class LauncherActivity extends GlassActivity {
         }
     }
 
+    // What the island shows, written once a second while the launcher is up.
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private String written = "";
+    private final Runnable status = new Runnable() {
+        @Override
+        public void run() {
+            writeStatus();
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.post(status);
+    }
+
+    @Override
+    protected void onPause() {
+        handler.removeCallbacks(status);
+        super.onPause();
+    }
+
+    private void writeStatus() {
+        StringBuilder out = new StringBuilder();
+        Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (battery != null) {
+            int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / Math.max(scale, 1);
+            boolean plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+            out.append("battery\t").append(level).append('\t').append(plugged ? 1 : 0).append('\n');
+        }
+        MediaController player = player();
+        out.append("access\t").append(hasAccess ? 1 : 0).append('\n');
+        MediaMetadata data = player == null ? null : player.getMetadata();
+        if (data != null) {
+            out.append("media\t").append(isPlaying(player) ? 1 : 0)
+                    .append('\t').append(player.getPackageName())
+                    .append('\t').append(field(data, MediaMetadata.METADATA_KEY_TITLE))
+                    .append('\t').append(field(data, MediaMetadata.METADATA_KEY_ARTIST))
+                    .append('\n');
+        }
+        String now = out.toString();
+        if (now.equals(written)) return;
+        File next = new File(getFilesDir(), "island.tmp");
+        try (PrintWriter file = new PrintWriter(next, "UTF-8")) {
+            file.write(now);
+        } catch (IOException e) {
+            android.util.Log.e("launcher", "cannot write the island", e);
+            return;
+        }
+        // Replaced in one step, so the reader never sees half a file.
+        if (next.renameTo(new File(getFilesDir(), "island.txt"))) written = now;
+    }
+
+    private static String field(MediaMetadata data, String key) {
+        String s = data.getString(key);
+        return s == null ? "" : s.replaceAll("[\t\n\r]", " ");
+    }
+
+    private static boolean isPlaying(MediaController c) {
+        PlaybackState state = c.getPlaybackState();
+        return state != null && state.getState() == PlaybackState.STATE_PLAYING;
+    }
+
+    private boolean hasAccess;
+
+    /** The session that plays, else the latest one. Needs notification access. */
+    private MediaController player() {
+        try {
+            MediaSessionManager manager = (MediaSessionManager) getSystemService(MEDIA_SESSION_SERVICE);
+            List<MediaController> all = manager.getActiveSessions(new ComponentName(this, MediaListener.class));
+            hasAccess = true;
+            for (MediaController c : all) {
+                if (isPlaying(c)) return c;
+            }
+            return all.isEmpty() ? null : all.get(0);
+        } catch (SecurityException e) {
+            hasAccess = false;
+            return null;
+        }
+    }
+
+    private void control(String command) {
+        MediaController c = player();
+        if (c == null) return;
+        MediaController.TransportControls t = c.getTransportControls();
+        if (command.equals("media:previous")) t.skipToPrevious();
+        else if (command.equals("media:next")) t.skipToNext();
+        else if (isPlaying(c)) t.pause();
+        else t.play();
+    }
+
     public void openApp(String pkg) {
         runOnUiThread(() -> {
-            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (pkg.startsWith("media:")) {
+                control(pkg);
+                return;
+            }
+            Intent i = pkg.equals("notifications:")
+                    ? new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    : getPackageManager().getLaunchIntentForPackage(pkg);
             if (i != null) startActivity(i);
         });
     }

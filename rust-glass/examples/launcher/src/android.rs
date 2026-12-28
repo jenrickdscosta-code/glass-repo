@@ -44,7 +44,8 @@ fn android_main(app: AndroidApp) {
     let handle = app.clone();
     let prefs = dir.join("prefs.txt");
     let saved = std::fs::read_to_string(&prefs).unwrap_or_default();
-    let launcher = Launcher::new(
+    let status = dir.join("island.txt");
+    let mut launcher = Launcher::new(
         apps,
         dock,
         saved,
@@ -53,6 +54,7 @@ fn android_main(app: AndroidApp) {
             let _ = std::fs::write(&prefs, s);
         }),
     );
+    launcher.island.source = Box::new(move || std::fs::read_to_string(&status).unwrap_or_default());
     if let Err(e) = rust_glass::run(app, Options::default(), launcher) {
         log::error!("{e}");
     }

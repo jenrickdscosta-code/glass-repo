@@ -31,6 +31,8 @@ pub struct Island {
     /// Where it was drawn last.
     pub rect: Rect,
     read_at: f64,
+    /// How often the phone was twisted and brought back, as last read.
+    twists: Option<u32>,
 }
 
 impl Island {
@@ -44,11 +46,12 @@ impl Island {
             expanded: false,
             rect: Rect::from_min_size(vec2(0.0, 0.0), vec2(0.0, 0.0)),
             read_at: f64::MIN,
+            twists: None,
         }
     }
 
     fn read(&mut self, ctx: &mut Context) {
-        if ctx.time - self.read_at < 0.5 {
+        if ctx.time - self.read_at < 0.25 {
             return;
         }
         self.read_at = ctx.time;
@@ -56,6 +59,15 @@ impl Island {
         for line in (self.source)().lines() {
             let f: Vec<&str> = line.split('\t').collect();
             match f[..] {
+                ["twist", count] => {
+                    let count: u32 = count.parse().unwrap_or(0);
+                    // The first read only notes the count.
+                    if self.twists.is_some_and(|before| count > before) {
+                        self.expanded = true;
+                        ctx.haptic(Feel::Tick);
+                    }
+                    self.twists = Some(count);
+                }
                 ["access", on] => self.access = on == "1",
                 ["battery", level, charging] => {
                     self.battery = level.parse().ok().map(|l| (l, charging == "1"));
@@ -87,7 +99,7 @@ impl Island {
 
     pub fn show(&mut self, ctx: &mut Context, apps: &[AppEntry], open: &mut dyn FnMut(&str), tap: bool) {
         self.read(ctx);
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
         if self.style == OFF {
             self.expanded = false;
             self.rect = Rect::from_min_size(vec2(0.0, 0.0), vec2(0.0, 0.0));

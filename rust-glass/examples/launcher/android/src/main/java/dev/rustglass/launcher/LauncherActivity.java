@@ -10,6 +10,10 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.drawable.AdaptiveIconDrawable;
 import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -18,6 +22,7 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
@@ -142,16 +147,58 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        SensorManager sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
+        Sensor gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
+        if (gravity == null) gravity = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        if (gravity != null) sensors.registerListener(twist, gravity, SensorManager.SENSOR_DELAY_UI);
     }
 
     @Override
     protected void onPause() {
         handler.removeCallbacks(status);
+        ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(twist);
+        twisted = 0;
         super.onPause();
     }
 
+    private int twists;
+    /** When the phone was last turned far enough, or 0. */
+    private long twisted;
+
+    /** Counts a turn of about 45 degrees to either side and back upright. */
+    private final SensorEventListener twist = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            float x = event.values[0];
+            float y = event.values[1];
+            // Lying nearly flat, the angle of the screen means nothing.
+            if (Math.hypot(x, y) < 5) {
+                twisted = 0;
+                return;
+            }
+            double angle = Math.abs(Math.toDegrees(Math.atan2(x, y)));
+            long now = SystemClock.elapsedRealtime();
+            if (angle > 75) {
+                // Turned to landscape: not this gesture.
+                twisted = 0;
+            } else if (angle > 35) {
+                twisted = now;
+            } else if (angle < 12 && twisted != 0) {
+                if (now - twisted < 3000) {
+                    twists++;
+                    writeStatus();
+                }
+                twisted = 0;
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
+
     private void writeStatus() {
         StringBuilder out = new StringBuilder();
+        out.append("twist\t").append(twists).append('\n');
         Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (battery != null) {
             int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);

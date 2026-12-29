@@ -39,6 +39,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.Map;
 public class LauncherActivity extends GlassActivity {
     /** Width and height of an icon in pixels, as in lib.rs. */
     private static final int ICON = 144;
+    private static final String QUICKDROP = "quickdrop";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -81,9 +83,19 @@ public class LauncherActivity extends GlassActivity {
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
         Collections.sort(apps, new ResolveInfo.DisplayNameComparator(pm));
+        // This package holds two activities: the launcher, which does not list
+        // itself, and QuickDrop, which goes first so that it is on Home.
+        List<ResolveInfo> own = new ArrayList<>();
+        for (Iterator<ResolveInfo> it = apps.iterator(); it.hasNext(); ) {
+            ResolveInfo r = it.next();
+            if (!r.activityInfo.packageName.equals(getPackageName())) continue;
+            if (r.activityInfo.name.equals(QuickDropActivity.class.getName())) own.add(r);
+            it.remove();
+        }
+        apps.addAll(0, own);
         try (PrintWriter list = new PrintWriter(getFilesDir() + "/apps.tsv", "UTF-8")) {
             for (ResolveInfo r : apps) {
-                String pkg = r.activityInfo.packageName;
+                String pkg = key(r);
                 // Draw an icon only when it is new, or its app or the launcher
                 // was updated.
                 File file = new File(getFilesDir(), pkg + ".rgba");
@@ -107,13 +119,19 @@ public class LauncherActivity extends GlassActivity {
         writeLibrary(pm, apps);
     }
 
+    /** What the launcher calls an app: its package, except for QuickDrop. */
+    private String key(ResolveInfo r) {
+        return r.activityInfo.packageName.equals(getPackageName()) ? QUICKDROP : r.activityInfo.packageName;
+    }
+
     /** The folders of the App Library: a name, then its packages, with tabs. */
     private void writeLibrary(PackageManager pm, List<ResolveInfo> apps) {
         Map<String, ApplicationInfo> all = new LinkedHashMap<>();
         for (ResolveInfo r : apps) {
-            all.put(r.activityInfo.packageName, r.activityInfo.applicationInfo);
+            all.put(key(r), r.activityInfo.applicationInfo);
         }
-        all.remove(getPackageName());
+        // QuickDrop has no package of its own to ask about.
+        boolean drop = all.remove(QUICKDROP) != null;
 
         Map<String, Long> installed = new HashMap<>();
         for (String pkg : all.keySet()) {
@@ -147,6 +165,7 @@ public class LauncherActivity extends GlassActivity {
         for (Map.Entry<String, ApplicationInfo> app : all.entrySet()) {
             folders.get(folderOf(app.getKey(), app.getValue())).add(app.getKey());
         }
+        if (drop) folders.get("Utilities").add(0, QUICKDROP);
         try (PrintWriter out = new PrintWriter(getFilesDir() + "/library.tsv", "UTF-8")) {
             for (Map.Entry<String, List<String>> folder : folders.entrySet()) {
                 out.println(folder.getKey() + "\t" + String.join("\t", folder.getValue()));
@@ -380,6 +399,8 @@ public class LauncherActivity extends GlassActivity {
             }
             Intent i = pkg.equals("notifications:")
                     ? new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    : pkg.equals(QUICKDROP)
+                    ? new Intent(this, QuickDropActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     : getPackageManager().getLaunchIntentForPackage(pkg);
             if (i == null) return;
             if (!pkg.equals("notifications:")) {

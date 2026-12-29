@@ -38,8 +38,6 @@ android {
 }
 
 dependencies {
-    // Draws and reads the QuickDrop code.
-    implementation("com.google.zxing:core:3.5.3")
     // The version android-activity 0.6 is written for.
     implementation("androidx.games:games-activity:4.4.0")
     implementation("androidx.appcompat:appcompat:1.7.1")

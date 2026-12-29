@@ -1,7 +1,7 @@
 package dev.rustglass.launcher;
 
 import android.Manifest;
-import android.widget.ProgressBar;
+import android.util.Size;
 import android.util.TypedValue;
 import android.text.TextUtils;
 import android.graphics.drawable.RippleDrawable;
@@ -33,6 +33,8 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -136,8 +138,10 @@ public class QuickDropActivity extends Activity {
     private List<Uri> files = new ArrayList<>();
 
     private TextView status;
-    private ProgressBar bar;
-    /** The buttons of the card, replaced by Cancel while files move. */
+    private Bubble bubble;
+    /** Who the card shows, for the bubble that follows it. */
+    private Person sender;
+    /** The buttons under the card or the bubble. */
     private LinearLayout actions;
     /** The last file received, for the Open button. */
     private Uri lastUri;
@@ -494,19 +498,11 @@ public class QuickDropActivity extends Activity {
         show(backdrop(), null, l);
     }
 
-    /** Waiting for the other phone, under the light that shows where it goes. */
+    /** Waiting for the other phone, with the file in a bubble that reaches for it. */
     private void showWaiting(String title, String message) {
-        LinearLayout l = column();
-        // The lower half is for words; the light has the upper one.
-        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        TextView heading = text(title, 28, Color.WHITE);
-        strong(heading);
-        heading.setGravity(Gravity.CENTER);
-        add(l, heading, -2, 0);
-        status = text(message, 17, SOFT);
-        status.setGravity(Gravity.CENTER);
-        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        add(l, status, -2, 8);
+        bubble = new Bubble(this, sending ? Bubble.SENDING : Bubble.RECEIVING,
+                sending && !files.isEmpty() ? picture(files.get(0)) : null);
+        LinearLayout l = words(title, message);
         if (sending && !files.isEmpty()) {
             TextView what = text(files.size() == 1 ? name(files.get(0)) : files.size() + " files", 15, Color.WHITE);
             what.setSingleLine(true);
@@ -518,9 +514,56 @@ public class QuickDropActivity extends Activity {
             l.addView(what, chip);
         }
         actions = column();
-        add(l, actions, -2, 32);
+        add(l, actions, -2, 24);
         add(l, button("Cancel", false, v -> showHome(null)), dp(58), 12);
-        show(backdrop(), new Beam(this, true), l);
+        show(backdrop(), bubble, l);
+    }
+
+    /** A heading and a status at the foot, leaving the rest to the bubble. */
+    private LinearLayout words(String title, String message) {
+        LinearLayout l = column();
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        TextView heading = text(title, 28, Color.WHITE);
+        strong(heading);
+        heading.setGravity(Gravity.CENTER);
+        add(l, heading, -2, 0);
+        status = text(message, 17, SOFT);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(l, status, -2, 8);
+        // Touches beside the words reach the bubble, which quivers.
+        l.setClickable(false);
+        return l;
+    }
+
+    /** What the bubble carries: a small picture of the file, or its kind. */
+    private Bitmap picture(Uri uri) {
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                return getContentResolver().loadThumbnail(uri, new Size(512, 512), null)
+                        .copy(Bitmap.Config.ARGB_8888, false);
+            }
+        } catch (IOException | RuntimeException e) {
+            // No thumbnail for this kind of file.
+        }
+        String name = name(uri);
+        int dot = name.lastIndexOf('.');
+        String kind = dot < 0 || name.length() - dot > 6 ? "File" : name.substring(dot + 1).toUpperCase();
+        return tile(kind);
+    }
+
+    /** A white square with a word or a letter on it. */
+    private Bitmap tile(String word) {
+        Bitmap b = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(b);
+        canvas.drawColor(Color.WHITE);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(INK);
+        paint.setTextAlign(Paint.Align.CENTER);
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        paint.setTextSize(word.length() > 2 ? 140 : 260);
+        canvas.drawText(word, 256, 256 - (paint.ascent() + paint.descent()) / 2, paint);
+        return b;
     }
 
     /** The other person, filling the screen, with what can be done. */
@@ -556,13 +599,6 @@ public class QuickDropActivity extends Activity {
         status.setGravity(Gravity.CENTER);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         add(over, status, -2, 8);
-        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        bar.setMax(1000);
-        bar.setProgressTintList(ColorStateList.valueOf(Beam.LIGHT));
-        bar.setIndeterminateTintList(ColorStateList.valueOf(Beam.LIGHT));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x66FFFFFF));
-        bar.setVisibility(View.INVISIBLE);
-        add(over, bar, dp(8), 16);
         actions = column();
         for (Button b : buttons) add(actions, b, dp(58), 12);
         add(over, actions, -2, 8);
@@ -575,23 +611,41 @@ public class QuickDropActivity extends Activity {
         over.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
     }
 
-    /** Files are moving: only Cancel is left to do. */
+    /** Files are moving: the bubble shows how far, and only Cancel is left. */
     private void transferring() {
-        if (actions == null || bar == null) return;
-        actions.removeAllViews();
-        add(actions, button("Cancel", false, v -> showHome("Stopped before all files arrived")), dp(58), 12);
-        bar.setVisibility(View.VISIBLE);
+        // The receiver sees who it comes from; the sender, what is going.
+        Bitmap inside = sending
+                ? (files.isEmpty() ? null : picture(files.get(0)))
+                : sender == null ? null
+                : decode(sender.photo) != null ? decode(sender.photo) : tile(initial(sender.name));
+        bubble = new Bubble(this, sending ? Bubble.SENDING : Bubble.RECEIVING, inside);
+        bubble.setProgress(-1);
+        LinearLayout l = words(sending ? "Sending" : "Receiving", "Getting ready...");
+        actions = null;
+        add(l, button("Cancel", false, v -> showHome("Stopped before all files arrived")), dp(58), 32);
+        show(backdrop(), bubble, l);
     }
 
     /** Where the current file is; a size below one means it is not known. */
     private void progress(int from, String message, long done, long size) {
         onMain(from, () -> {
             if (status != null) status.setText(message);
-            if (bar != null) {
-                bar.setIndeterminate(size <= 0);
-                if (size > 0) bar.setProgress((int) Math.min(1000, done * 1000 / size));
-            }
+            if (bubble != null) bubble.setProgress(size > 0 ? Math.min(1f, done / (float) size) : -1);
         });
+    }
+
+    /** Shows how it ended; when all arrived, the bubble bursts first. */
+    private void end(int from, String message) {
+        boolean good = message.startsWith("Sent") || message.startsWith("Saved");
+        if (good && bubble != null) {
+            if (status != null) status.setText(message);
+            bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            bubble.burst(() -> {
+                if (from == session) showHome(message);
+            });
+        } else {
+            showHome(message);
+        }
     }
 
     // ----- profile -----
@@ -813,7 +867,7 @@ public class QuickDropActivity extends Activity {
         if (receiver != null) receiver.stop();
         receiver = null;
         status = null;
-        bar = null;
+        bubble = null;
         actions = null;
         main.removeCallbacksAndMessages(null);
         stopAnnouncing();
@@ -878,7 +932,7 @@ public class QuickDropActivity extends Activity {
     private void finishSession(int from, String message) {
         onMain(from, () -> {
             files = new ArrayList<>();
-            showHome(message);
+            end(from, message);
         });
     }
 
@@ -1125,7 +1179,6 @@ public class QuickDropActivity extends Activity {
             onMain(from, () -> {
                 main.removeCallbacksAndMessages("watchdog");
                 transferring();
-                if (bar != null) bar.setIndeterminate(true);
                 say(from, "Starting Wi-Fi...");
                 host(from, link, secret, chosen, names, types);
             });
@@ -1234,8 +1287,8 @@ public class QuickDropActivity extends Activity {
                 if (from != session) return;
                 showCard(other, "wants to send you " + about,
                         button("Accept", true, v -> {
+                            sender = other;
                             transferring();
-                            if (bar != null) bar.setIndeterminate(true);
                             choice.offer(true);
                         }),
                         button("Decline", false, v -> choice.offer(false)));
@@ -1254,7 +1307,7 @@ public class QuickDropActivity extends Activity {
                     lastType = type;
                 }
                 files = new ArrayList<>();
-                showHome(message);
+                end(from, message);
             }
         });
         String problem = receiver.start(true);

@@ -42,6 +42,12 @@ import java.util.List;
  */
 public class LockActivity extends Activity {
     private static final int PICK = 1;
+    private static LockActivity showing;
+
+    /** Steps aside, so that Android's lock screen shows a notification. */
+    static void dismiss() {
+        if (showing != null) showing.finish();
+    }
 
     private LockView view;
     private TextView battery;
@@ -84,11 +90,13 @@ public class LockActivity extends Activity {
         filter.addAction(Intent.ACTION_USER_PRESENT);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         registerReceiver(events, filter);
+        showing = this;
     }
 
     @Override
     protected void onDestroy() {
         unregisterReceiver(events);
+        if (showing == this) showing = null;
         super.onDestroy();
     }
 

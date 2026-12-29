@@ -1,5 +1,6 @@
 package dev.rustglass.launcher;
 
+import android.Manifest;
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
 import android.bluetooth.BluetoothAdapter;
@@ -274,6 +275,7 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        ReceiveService.sync(this);
         LockService.sync(this);
         // Someone close by is sharing: open QuickDrop ready to receive.
         watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
@@ -335,7 +337,24 @@ public class LauncherActivity extends GlassActivity {
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         // Once the launcher is in front, so no other popup is in the way.
-        if (focused) askToReceive();
+        if (focused) {
+            askToReceive();
+            askToNotify();
+        }
+    }
+
+    /** Asks once, so that a QuickDrop can show itself while the phone is locked. */
+    private void askToNotify() {
+        SharedPreferences prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        if (Build.VERSION.SDK_INT < 33 || prefs.getBoolean("asked_notify", false)) return;
+        // After the nearby permissions, so that two popups do not collide.
+        for (String p : QuickDropActivity.permissions()) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return;
+        }
+        prefs.edit().putBoolean("asked_notify", true).apply();
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 4);
+        }
     }
 
     /** Asks once for what receiving a QuickDrop needs, so QuickDrop need not be opened first. */

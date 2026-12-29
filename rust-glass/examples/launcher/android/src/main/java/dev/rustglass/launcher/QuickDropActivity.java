@@ -25,6 +25,7 @@ import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -113,13 +114,14 @@ public class QuickDropActivity extends Activity {
     private static final int PICK_PHOTO = 5;
     private static final int CONNECT_PERMISSION = 6;
     private static final int BLUETOOTH_PROMPT = 7;
+    private static final int NOTIFY = 9;
 
-    private static final UUID SERVICE = UUID.fromString("7b1f0c52-9d0e-4f43-a0f1-5c2d9a7e1b10");
+    static final UUID SERVICE = UUID.fromString("7b1f0c52-9d0e-4f43-a0f1-5c2d9a7e1b10");
     /** Marks the two bytes of the port in the announcement; no real company. */
-    private static final int COMPANY = 0xFFFF;
+    static final int COMPANY = 0xFFFF;
     /** Signal strength, in dBm, that counts as touching. */
     private static final int TOUCHING = -50;
-    private static final int MAX_FILES = 100;
+    static final int MAX_FILES = 100;
     private static final int CHUNK = 256 * 1024;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -140,6 +142,7 @@ public class QuickDropActivity extends Activity {
     /** The last file received, for the Open button. */
     private Uri lastUri;
     private String lastType;
+    private Receiver receiver;
     private WifiP2pManager wifi;
     private WifiP2pManager.Channel channel;
     private BluetoothLeAdvertiser advertiser;
@@ -162,6 +165,13 @@ public class QuickDropActivity extends Activity {
         if (!files.isEmpty()) start(true);
         else if (intent.getBooleanExtra("receive", false)) start(false);
         else askForBluetooth();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        ReceiveService.screenOpen = true;
+        ReceiveService.sync(this);
     }
 
     @Override
@@ -214,6 +224,8 @@ public class QuickDropActivity extends Activity {
     protected void onStop() {
         // The radios are not kept while out of sight.
         if (busy) showHome("Stopped");
+        ReceiveService.screenOpen = false;
+        ReceiveService.sync(this);
         super.onStop();
     }
 
@@ -395,6 +407,12 @@ public class QuickDropActivity extends Activity {
             files = new ArrayList<>();
             start(false);
         }), dp(58), 12);
+        boolean always = ReceiveService.enabled(this);
+        add(l, button(always ? "Receive while locked: on" : "Receive while locked: off", false, v -> {
+            ReceiveService.set(this, !always);
+            askForNotifications();
+            showHome(null);
+        }), dp(48), 12);
 
         show(backdrop(), new Beam(this, false), l);
         atHome = true;
@@ -578,7 +596,7 @@ public class QuickDropActivity extends Activity {
 
     // ----- profile -----
 
-    private static final class Person {
+    static final class Person {
         final String name;
         final byte[] photo;
 
@@ -588,17 +606,29 @@ public class QuickDropActivity extends Activity {
         }
     }
 
+    private static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences("quickdrop", MODE_PRIVATE);
+    }
+
     private SharedPreferences prefs() {
         return getSharedPreferences("quickdrop", MODE_PRIVATE);
     }
 
     private String myName() {
-        String name = prefs().getString("name", "");
+        return myName(this);
+    }
+
+    private static String myName(Context context) {
+        String name = prefs(context).getString("name", "");
         return name.isEmpty() ? Build.MODEL : name;
     }
 
     private byte[] myPhoto() {
-        try (InputStream in = openFileInput("quickdrop_me.jpg")) {
+        return myPhoto(this);
+    }
+
+    private static byte[] myPhoto(Context context) {
+        try (InputStream in = context.openFileInput("quickdrop_me.jpg")) {
             return readAll(in, 1 << 20);
         } catch (IOException e) {
             return new byte[0];
@@ -691,6 +721,14 @@ public class QuickDropActivity extends Activity {
         }
     }
 
+    /** Without this Android shows no offer while the phone is locked. */
+    private void askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && ReceiveService.enabled(this)
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+        }
+    }
+
     /** Android's own popup to turn Bluetooth on, as soon as QuickDrop opens. */
     private void askForBluetooth() {
         BluetoothAdapter adapter = adapter();
@@ -706,6 +744,7 @@ public class QuickDropActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == NOTIFY) return;
         if (request == CONNECT_PERMISSION) {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) askForBluetooth();
             return;
@@ -771,6 +810,8 @@ public class QuickDropActivity extends Activity {
         stopWatching();
         session++;
         busy = false;
+        if (receiver != null) receiver.stop();
+        receiver = null;
         status = null;
         bar = null;
         actions = null;
@@ -814,7 +855,7 @@ public class QuickDropActivity extends Activity {
         scanner = null;
     }
 
-    private static void close(Closeable c) {
+    static void close(Closeable c) {
         try {
             if (c != null) c.close();
         } catch (IOException e) {
@@ -844,7 +885,7 @@ public class QuickDropActivity extends Activity {
     // ----- the secured channel -----
 
     /** Messages sealed with a key for each direction, counted so none repeats. */
-    private static final class Link {
+    static final class Link {
         final DataInputStream in;
         final DataOutputStream out;
         private final byte[] sendKey;
@@ -889,7 +930,7 @@ public class QuickDropActivity extends Activity {
     }
 
     /** Agrees on a secret with the other phone, which nobody listening learns. */
-    private static byte[] agree(DataInputStream in, DataOutputStream out)
+    static byte[] agree(DataInputStream in, DataOutputStream out)
             throws IOException, GeneralSecurityException {
         KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
         generator.initialize(new ECGenParameterSpec("secp256r1"));
@@ -909,29 +950,29 @@ public class QuickDropActivity extends Activity {
         return agreement.generateSecret();
     }
 
-    private static byte[] key(byte[] secret, int use) throws GeneralSecurityException {
+    static byte[] key(byte[] secret, int use) throws GeneralSecurityException {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         hash.update((byte) use);
         return hash.digest(secret);
     }
 
-    private interface Writer {
+    interface Writer {
         void write(DataOutputStream out) throws IOException;
     }
 
-    private static byte[] message(Writer writer) throws IOException {
+    static byte[] message(Writer writer) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         writer.write(new DataOutputStream(bytes));
         return bytes.toByteArray();
     }
 
-    private static DataInputStream reader(byte[] message) {
+    static DataInputStream reader(byte[] message) {
         return new DataInputStream(new ByteArrayInputStream(message));
     }
 
-    private byte[] profile() throws IOException {
-        String name = myName();
-        byte[] photo = myPhoto();
+    static byte[] profile(Context context) throws IOException {
+        String name = myName(context);
+        byte[] photo = myPhoto(context);
         return message(out -> {
             out.writeUTF(name.substring(0, Math.min(40, name.length())));
             out.writeInt(photo.length);
@@ -939,7 +980,7 @@ public class QuickDropActivity extends Activity {
         });
     }
 
-    private static Person person(DataInputStream in) throws IOException {
+    static Person person(DataInputStream in) throws IOException {
         String name = in.readUTF();
         int length = in.readInt();
         if (length < 0 || length > CHUNK) throw new IOException("bad photo");
@@ -1066,7 +1107,7 @@ public class QuickDropActivity extends Activity {
                 types.add(type == null ? "application/octet-stream" : type);
             }
             String about = chosen.size() == 1 ? names.get(0) : chosen.size() + " files";
-            link.send(profile());
+            link.send(profile(this));
             link.send(message(m -> {
                 m.writeInt(chosen.size());
                 m.writeUTF(about.substring(0, Math.min(80, about.length())));
@@ -1074,7 +1115,7 @@ public class QuickDropActivity extends Activity {
             Person other = person(reader(link.receive()));
             link.peer = other.name;
             onMain(from, () -> {
-                watchdog(from, 70000);
+                watchdog(from, 100000);
                 showCard(other, "Waiting for them to accept " + about, button("Cancel", false, v -> showHome(null)));
             });
             if (reader(link.receive()).readByte() != 1) {
@@ -1177,70 +1218,20 @@ public class QuickDropActivity extends Activity {
 
     // ----- receiving -----
 
-    /** Announces this phone, then waits for a sender to connect. */
+    /** Shows that this phone waits, and then whoever offers something. */
     private void announce() {
         begin();
         int from = session;
         showWaiting("Ready to receive", "Hold the top of the other phone to the top of this one");
-        try {
-            BluetoothAdapter adapter = adapter();
-            advertiser = adapter.getBluetoothLeAdvertiser();
-            if (advertiser == null) {
-                showHome("This phone cannot receive. Try sending from it instead.");
-                return;
+        receiver = new Receiver(this, new Receiver.Listener() {
+            @Override
+            public void status(String message) {
+                say(from, message);
             }
-            BluetoothServerSocket listening = adapter.listenUsingInsecureL2capChannel();
-            bluetoothServer = listening;
-            byte[] port = {(byte) (listening.getPsm() >> 8), (byte) listening.getPsm()};
-            advertising = new AdvertiseCallback() {
-                @Override
-                public void onStartFailure(int error) {
-                    finishSession(from, "Bluetooth could not start (" + error + ")");
-                }
-            };
-            advertiser.startAdvertising(
-                    new AdvertiseSettings.Builder()
-                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
-                            .setConnectable(true)
-                            .setTimeout(0)
-                            .build(),
-                    new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(SERVICE)).build(),
-                    new AdvertiseData.Builder().addManufacturerData(COMPANY, port).build(),
-                    advertising);
-            new Thread(() -> answer(from, listening)).start();
-        } catch (IOException | SecurityException e) {
-            showHome("Cannot receive: " + e.getMessage());
-        }
-    }
 
-    private void answer(int from, BluetoothServerSocket listening) {
-        try {
-            BluetoothSocket s = listening.accept();
-            bluetooth = s;
-            if (from != session) {
-                close(s);
-                return;
-            }
-            onMain(from, () -> {
-                stopAnnouncing();
-                say(from, "Connecting...");
-                watchdog(from, 20000);
-            });
-            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 65536));
-            DataOutputStream out = new DataOutputStream(s.getOutputStream());
-            byte[] secret = agree(in, out);
-            Link link = new Link(in, out, key(secret, 2), key(secret, 1));
-            Person other = person(reader(link.receive()));
-            DataInputStream offer = reader(link.receive());
-            int count = offer.readInt();
-            String about = offer.readUTF();
-            if (count < 1 || count > MAX_FILES) throw new IOException("bad offer");
-            link.send(profile());
-
-            BlockingQueue<Boolean> choice = new ArrayBlockingQueue<>(1);
-            onMain(from, () -> {
-                main.removeCallbacksAndMessages("watchdog");
+            @Override
+            public void offer(Person other, String about, BlockingQueue<Boolean> choice) {
+                if (from != session) return;
                 showCard(other, "wants to send you " + about,
                         button("Accept", true, v -> {
                             transferring();
@@ -1248,136 +1239,26 @@ public class QuickDropActivity extends Activity {
                             choice.offer(true);
                         }),
                         button("Decline", false, v -> choice.offer(false)));
-            });
-            Boolean accepted = choice.poll(60, TimeUnit.SECONDS);
-            if (from != session) return;
-            boolean yes = accepted != null && accepted;
-            link.send(new byte[] {(byte) (yes ? 1 : 0)});
-            if (!yes) {
-                // Lets the answer leave before the channel closes.
-                Thread.sleep(500);
-                finishSession(from, "Declined");
-                return;
             }
-            say(from, "Connecting over Wi-Fi...");
-            onMain(from, () -> watchdog(from, 45000));
-            DataInputStream network = reader(link.receive());
-            String name = network.readUTF();
-            String password = network.readUTF();
-            int port = network.readInt();
-            onMain(from, () -> join(from, secret, count, name, password, port));
-        } catch (IOException | GeneralSecurityException | SecurityException e) {
-            finishSession(from, "Receiving failed: " + e.getMessage());
-        } catch (InterruptedException e) {
-            finishSession(from, "Stopped");
-        }
-    }
 
-    private void join(int from, byte[] secret, int count, String network, String password, int port) {
-        try {
-            WifiP2pConfig config = new WifiP2pConfig.Builder()
-                    .setNetworkName(network)
-                    .setPassphrase(password)
-                    .build();
-            then(() -> wifi.removeGroup(channel, after(() -> {
+            @Override
+            public void progress(String message, long done, long size) {
+                QuickDropActivity.this.progress(from, message, done, size);
+            }
+
+            @Override
+            public void done(String message, Uri last, String type) {
                 if (from != session) return;
-                then(() -> wifi.connect(channel, config, new WifiP2pManager.ActionListener() {
-                    @Override
-                    public void onSuccess() {
-                        waitForNetwork(from, secret, count, port, 60);
-                    }
-
-                    @Override
-                    public void onFailure(int reason) {
-                        finishSession(from, "Wi-Fi could not connect (" + reason + ")");
-                    }
-                }));
-            })));
-        } catch (IllegalArgumentException e) {
-            showHome("Bad network from the other phone");
-        }
-    }
-
-    /** Asks twice a second until the phones are on one network. */
-    private void waitForNetwork(int from, byte[] secret, int count, int port, int tries) {
-        if (from != session) return;
-        then(() -> wifi.requestConnectionInfo(channel, info -> {
-            if (from != session) return;
-            if (info != null && info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress != null) {
-                main.removeCallbacksAndMessages("watchdog");
-                InetAddress sender = info.groupOwnerAddress;
-                new Thread(() -> collect(from, secret, count, sender, port)).start();
-            } else if (tries > 0) {
-                main.postDelayed(() -> waitForNetwork(from, secret, count, port, tries - 1), 500);
-            } else {
-                showHome("Could not reach the other phone. Keep them close and try again.");
+                if (last != null) {
+                    lastUri = last;
+                    lastType = type;
+                }
+                files = new ArrayList<>();
+                showHome(message);
             }
-        }));
-    }
-
-    private void collect(int from, byte[] secret, int count, InetAddress sender, int port) {
-        try (Socket s = new Socket()) {
-            socket = s;
-            if (from != session) return;
-            s.connect(new InetSocketAddress(sender, port), 10000);
-            s.setSoTimeout(30000);
-            Link wire = new Link(new DataInputStream(new BufferedInputStream(s.getInputStream(), 65536)),
-                    new DataOutputStream(s.getOutputStream()), key(secret, 4), key(secret, 3));
-            for (int i = 0; i < count; i++) {
-                DataInputStream about = reader(wire.receive());
-                String name = about.readUTF();
-                String type = about.readUTF();
-                long length = about.readLong();
-                save(from, wire, name, type, length, "Receiving " + (i + 1) + " of " + count + ", ");
-            }
-            wire.send(new byte[] {1});
-            // Gives the answer time to leave: the sender hangs up once it has it.
-            try {
-                s.getInputStream().read();
-            } catch (IOException closed) {
-                // As expected.
-            }
-            finishSession(from, "Saved " + count(count) + " in your QuickDrop folders");
-        } catch (IOException | GeneralSecurityException | RuntimeException e) {
-            finishSession(from, "Receiving failed: " + e.getMessage());
-        }
-    }
-
-    /** Pictures go to the gallery's folder, everything else to Downloads. */
-    private void save(int from, Link wire, String name, String type, long length, String label)
-            throws IOException, GeneralSecurityException {
-        boolean picture = type.startsWith("image/");
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name.replaceAll("[/\\\\]", "_"));
-        values.put(MediaStore.MediaColumns.MIME_TYPE, type);
-        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                (picture ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS) + "/QuickDrop");
-        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
-        Uri folder = picture
-                ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
-        Uri uri = getContentResolver().insert(folder, values);
-        if (uri == null) throw new IOException("cannot save " + name);
-        boolean whole = false;
-        try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-            if (out == null) throw new IOException("cannot save " + name);
-            long done = 0;
-            for (byte[] piece; (piece = wire.receive()).length > 0; ) {
-                out.write(piece);
-                done += piece.length;
-                progress(from, label + size(done), done, length);
-            }
-            whole = true;
-        } finally {
-            if (!whole) getContentResolver().delete(uri, null, null);
-        }
-        ContentValues ready = new ContentValues();
-        ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
-        getContentResolver().update(uri, ready, null, null);
-        onMain(from, () -> {
-            lastUri = uri;
-            lastType = type;
         });
+        String problem = receiver.start(true);
+        if (problem != null) showHome(problem);
     }
 
     // ----- small things -----
@@ -1402,11 +1283,11 @@ public class QuickDropActivity extends Activity {
         return -1;
     }
 
-    private static String count(int files) {
+    static String count(int files) {
         return files == 1 ? "1 file" : files + " files";
     }
 
-    private static String size(long bytes) {
+    static String size(long bytes) {
         return bytes < 1 << 20 ? (bytes >> 10) + " KB" : String.format("%.1f MB", bytes / 1048576.0);
     }
 
@@ -1420,7 +1301,7 @@ public class QuickDropActivity extends Activity {
     }
 
     /** Goes on whether or not there was something to do. */
-    private static WifiP2pManager.ActionListener after(Runnable next) {
+    static WifiP2pManager.ActionListener after(Runnable next) {
         return new WifiP2pManager.ActionListener() {
             @Override
             public void onSuccess() {

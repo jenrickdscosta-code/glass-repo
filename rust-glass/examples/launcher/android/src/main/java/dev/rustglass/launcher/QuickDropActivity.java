@@ -2,25 +2,14 @@ package dev.rustglass.launcher;
 
 import android.Manifest;
 import android.app.Activity;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothManager;
-import android.bluetooth.BluetoothServerSocket;
-import android.bluetooth.BluetoothSocket;
-import android.bluetooth.le.AdvertiseCallback;
-import android.bluetooth.le.AdvertiseData;
-import android.bluetooth.le.AdvertiseSettings;
-import android.bluetooth.le.BluetoothLeAdvertiser;
-import android.bluetooth.le.BluetoothLeScanner;
-import android.bluetooth.le.ScanCallback;
-import android.bluetooth.le.ScanFilter;
-import android.bluetooth.le.ScanResult;
-import android.bluetooth.le.ScanSettings;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.wifi.WifiManager;
+import android.net.wifi.p2p.WifiP2pConfig;
+import android.net.wifi.p2p.WifiP2pManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.SurfaceTexture;
@@ -31,9 +20,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelUuid;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.TextureView;
@@ -58,24 +47,27 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Sends photos from one phone to another over Bluetooth. The sender shows a
- * code with its front camera on; the receiver scans it with its back camera.
- * The code carries where to connect and the key that encrypts the photos.
+ * Sends photos from one phone to another over Wi-Fi Direct, which needs no
+ * router and no internet. The sender shows a code with its front camera on;
+ * the receiver scans it with its back camera. The code carries the network to
+ * join, the port and the key that encrypts the photos.
  */
 public class QuickDropActivity extends Activity implements TextureView.SurfaceTextureListener {
     private static final int PERMISSIONS = 1;
-    private static final int BLUETOOTH_ON = 2;
+    private static final int WIFI_ON = 2;
     private static final int PICK = 3;
     private static final int MAX_PHOTOS = 50;
     private static final int MAX_BYTES = 64 * 1024 * 1024;
@@ -89,16 +81,16 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
     private TextView status;
     private TextureView preview;
     private Camera camera;
-    private BluetoothServerSocket server;
-    private BluetoothSocket socket;
-    private BluetoothLeAdvertiser advertiser;
-    private AdvertiseCallback advertising;
-    private BluetoothLeScanner scanner;
-    private ScanCallback scanning;
+    private WifiP2pManager wifi;
+    private WifiP2pManager.Channel channel;
+    private ServerSocket server;
+    private volatile Socket socket;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        wifi = getSystemService(WifiP2pManager.class);
+        if (wifi != null) channel = wifi.initialize(this, getMainLooper(), null);
         showChooser(null);
     }
 
@@ -156,32 +148,33 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
         setContentView(l);
     }
 
-    /** Checks permissions and Bluetooth, then goes on to send or receive. */
+    /** Checks permissions and Wi-Fi, then goes on to send or receive. */
     private void start(boolean send) {
         sending = send;
         if (Build.VERSION.SDK_INT < 29) {
             showChooser("QuickDrop needs Android 10 or newer.");
             return;
         }
-        String[] wanted = Build.VERSION.SDK_INT >= 31
-                ? new String[] {
+        // Before Android 13, finding nearby devices counted as using location,
+        // and Android 12 wants both kinds asked for together.
+        String[] wanted = Build.VERSION.SDK_INT >= 33
+                ? new String[] {Manifest.permission.CAMERA, Manifest.permission.NEARBY_WIFI_DEVICES}
+                : new String[] {
                     Manifest.permission.CAMERA,
-                    Manifest.permission.BLUETOOTH_ADVERTISE,
-                    Manifest.permission.BLUETOOTH_CONNECT,
-                    Manifest.permission.BLUETOOTH_SCAN,
-                }
-                : new String[] {Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION};
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                };
         for (String p : wanted) {
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(wanted, PERMISSIONS);
                 return;
             }
         }
-        BluetoothAdapter adapter = adapter();
-        if (adapter == null) {
-            showChooser("This phone has no Bluetooth.");
-        } else if (!adapter.isEnabled()) {
-            startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), BLUETOOTH_ON);
+        WifiManager radio = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (channel == null || radio == null) {
+            showChooser("This phone has no Wi-Fi Direct.");
+        } else if (!radio.isWifiEnabled()) {
+            startActivityForResult(new Intent(Settings.Panel.ACTION_WIFI), WIFI_ON);
         } else if (send) {
             Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
@@ -207,10 +200,14 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == WIFI_ON) {
+            WifiManager radio = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (radio.isWifiEnabled()) start(sending);
+            else showChooser("Turn Wi-Fi on to use QuickDrop.");
+            return;
+        }
         if (result != RESULT_OK) return;
-        if (request == BLUETOOTH_ON) {
-            start(sending);
-        } else if (request == PICK && data != null) {
+        if (request == PICK && data != null) {
             photos = new ArrayList<>();
             ClipData many = data.getClipData();
             if (many != null) {
@@ -222,11 +219,6 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
             }
             if (!photos.isEmpty()) send();
         }
-    }
-
-    private BluetoothAdapter adapter() {
-        BluetoothManager manager = getSystemService(BluetoothManager.class);
-        return manager == null ? null : manager.getAdapter();
     }
 
     /** The camera picture above a line of status text. */
@@ -259,14 +251,14 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
         stopCamera();
         preview = null;
         status = null;
-        try {
-            if (advertiser != null) advertiser.stopAdvertising(advertising);
-            if (scanner != null) scanner.stopScan(scanning);
-        } catch (IllegalStateException | SecurityException e) {
-            // Bluetooth was turned off meanwhile.
+        if (wifi != null && channel != null) {
+            try {
+                wifi.cancelConnect(channel, null);
+                wifi.removeGroup(channel, null);
+            } catch (SecurityException e) {
+                // The permission was taken away meanwhile.
+            }
         }
-        advertiser = null;
-        scanner = null;
         close(server);
         close(socket);
         server = null;
@@ -287,56 +279,91 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
     private void send() {
         stopSession();
         int from = session;
-        LinearLayout l = cameraScreen(200, "Point the other phone's camera at this code");
+        LinearLayout l = cameraScreen(200, "Starting Wi-Fi...");
         ImageView code = new ImageView(this);
         l.addView(code, new LinearLayout.LayoutParams(dp(260), dp(260)));
         setContentView(l);
-        try {
-            BluetoothAdapter adapter = adapter();
-            advertiser = adapter.getBluetoothLeAdvertiser();
-            if (advertiser == null) {
-                showChooser("This phone cannot send with QuickDrop. Try sending from the other one.");
-                return;
-            }
-            server = adapter.listenUsingInsecureL2capChannel();
-            UUID id = UUID.randomUUID();
-            byte[] key = new byte[32];
-            new SecureRandom().nextBytes(key);
-            String secret = Base64.encodeToString(key, Base64.NO_WRAP | Base64.URL_SAFE);
-            code.setImageBitmap(qr("quickdrop|" + id + "|" + server.getPsm() + "|" + secret));
 
-            advertising = new AdvertiseCallback() {
+        SecureRandom random = new SecureRandom();
+        byte[] key = new byte[32];
+        random.nextBytes(key);
+        // Wi-Fi Direct names must begin with DIRECT- and two characters.
+        String network = "DIRECT-qd-" + word(random, 8);
+        String password = word(random, 16);
+        WifiP2pConfig config = new WifiP2pConfig.Builder()
+                .setNetworkName(network)
+                .setPassphrase(password)
+                .build();
+        // A group left over from before would make the new one fail.
+        then(() -> wifi.removeGroup(channel, after(() -> {
+            if (from != session) return;
+            then(() -> wifi.createGroup(channel, config, new WifiP2pManager.ActionListener() {
                 @Override
-                public void onStartFailure(int error) {
-                    finishSession(from, "Bluetooth could not start (" + error + ")");
+                public void onSuccess() {
+                    if (from != session) return;
+                    try {
+                        server = new ServerSocket(0);
+                        String secret = Base64.encodeToString(key, Base64.NO_WRAP | Base64.URL_SAFE);
+                        code.setImageBitmap(qr("quickdrop|" + network + "|" + password + "|"
+                                + server.getLocalPort() + "|" + secret));
+                        status.setText("Point the other phone's camera at this code");
+                        ServerSocket listening = server;
+                        List<Uri> chosen = new ArrayList<>(photos);
+                        new Thread(() -> transmit(from, listening, chosen, key)).start();
+                    } catch (IOException | WriterException e) {
+                        showChooser("Cannot send: " + e.getMessage());
+                    }
                 }
-            };
-            advertiser.startAdvertising(
-                    new AdvertiseSettings.Builder()
-                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-                            .setConnectable(true)
-                            .setTimeout(0)
-                            .build(),
-                    new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(id)).build(),
-                    advertising);
 
-            BluetoothServerSocket listening = server;
-            List<Uri> chosen = new ArrayList<>(photos);
-            new Thread(() -> transmit(from, listening, chosen, key)).start();
-        } catch (IOException | SecurityException | WriterException e) {
-            showChooser("Cannot send: " + e.getMessage());
+                @Override
+                public void onFailure(int reason) {
+                    finishSession(from, "Wi-Fi Direct could not start (" + reason
+                            + "). Turn Wi-Fi off and on, and hotspot off.");
+                }
+            }));
+        })));
+    }
+
+    /** Runs a Wi-Fi call, which throws if a permission was taken away. */
+    private void then(Runnable call) {
+        try {
+            call.run();
+        } catch (SecurityException e) {
+            showChooser("QuickDrop lost a permission it needs.");
         }
     }
 
-    private void transmit(int from, BluetoothServerSocket listening, List<Uri> chosen, byte[] key) {
-        try (BluetoothSocket s = listening.accept()) {
+    /** Goes on whether or not there was something to do. */
+    private static WifiP2pManager.ActionListener after(Runnable next) {
+        return new WifiP2pManager.ActionListener() {
+            @Override
+            public void onSuccess() {
+                next.run();
+            }
+
+            @Override
+            public void onFailure(int reason) {
+                next.run();
+            }
+        };
+    }
+
+    private static String word(SecureRandom random, int length) {
+        String letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < length; i++) s.append(letters.charAt(random.nextInt(letters.length())));
+        return s.toString();
+    }
+
+    private void transmit(int from, ServerSocket listening, List<Uri> chosen, byte[] key) {
+        try (Socket s = listening.accept()) {
             if (from != session) return;
             socket = s;
+            s.setSoTimeout(30000);
             DataOutputStream out = new DataOutputStream(s.getOutputStream());
             out.writeInt(chosen.size());
             for (int i = 0; i < chosen.size(); i++) {
                 Uri uri = chosen.get(i);
-                say(from, "Sending " + (i + 1) + " of " + chosen.size());
                 String type = getContentResolver().getType(uri);
                 byte[] iv = new byte[12];
                 new SecureRandom().nextBytes(iv);
@@ -345,10 +372,14 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
                 out.writeUTF(type == null ? "image/jpeg" : type);
                 out.write(iv);
                 out.writeInt(sealed.length);
-                for (int at = 0; at < sealed.length; at += 8192) {
-                    out.write(sealed, at, Math.min(8192, sealed.length - at));
-                    say(from, "Sending " + (i + 1) + " of " + chosen.size() + "  "
-                            + (at * 100L / sealed.length) + "%");
+                int shown = -1;
+                for (int at = 0; at < sealed.length; at += 65536) {
+                    out.write(sealed, at, Math.min(65536, sealed.length - at));
+                    int percent = (int) (at * 100L / sealed.length);
+                    if (percent != shown) {
+                        shown = percent;
+                        say(from, "Sending " + (i + 1) + " of " + chosen.size() + "  " + percent + "%");
+                    }
                 }
                 out.flush();
             }
@@ -427,53 +458,59 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
         });
     }
 
-    /** Finds the sender named by the code, then connects to it. */
+    /** Joins the sender's network named by the code. */
     private void find(int from, String code) {
         if (from != session) return;
         try {
             String[] parts = code.split("\\|");
-            UUID id = UUID.fromString(parts[1]);
-            int psm = Integer.parseInt(parts[2]);
-            byte[] key = Base64.decode(parts[3], Base64.URL_SAFE);
+            int port = Integer.parseInt(parts[3]);
+            byte[] key = Base64.decode(parts[4], Base64.URL_SAFE);
+            WifiP2pConfig config = new WifiP2pConfig.Builder()
+                    .setNetworkName(parts[1])
+                    .setPassphrase(parts[2])
+                    .build();
             status.setText("Connecting...");
-            scanner = adapter().getBluetoothLeScanner();
-            scanning = new ScanCallback() {
-                private boolean found;
+            then(() -> wifi.removeGroup(channel, after(() -> {
+                if (from != session) return;
+                then(() -> wifi.connect(channel, config, new WifiP2pManager.ActionListener() {
+                    @Override
+                    public void onSuccess() {
+                        waitForNetwork(from, port, key, 60);
+                    }
 
-                @Override
-                public void onScanResult(int type, ScanResult result) {
-                    if (found || from != session) return;
-                    found = true;
-                    scanner.stopScan(this);
-                    BluetoothDevice device = result.getDevice();
-                    new Thread(() -> collect(from, device, psm, key)).start();
-                }
-
-                @Override
-                public void onScanFailed(int error) {
-                    finishSession(from, "Bluetooth search failed (" + error + ")");
-                }
-            };
-            scanner.startScan(
-                    Collections.singletonList(
-                            new ScanFilter.Builder().setServiceUuid(new ParcelUuid(id)).build()),
-                    new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
-                    scanning);
-            main.postDelayed(() -> {
-                if (from == session && socket == null) {
-                    showChooser("Could not find the other phone. Check that location is on.");
-                }
-            }, 20000);
+                    @Override
+                    public void onFailure(int reason) {
+                        finishSession(from, "Could not connect (" + reason + "). Turn Wi-Fi off and on.");
+                    }
+                }));
+            })));
         } catch (RuntimeException e) {
             showChooser("Cannot receive: " + e.getMessage());
         }
     }
 
-    private void collect(int from, BluetoothDevice device, int psm, byte[] key) {
-        try (BluetoothSocket s = device.createInsecureL2capChannel(psm)) {
+    /** Asks twice a second until the phones are on one network. */
+    private void waitForNetwork(int from, int port, byte[] key, int tries) {
+        if (from != session) return;
+        then(() -> wifi.requestConnectionInfo(channel, info -> {
+            if (from != session) return;
+            if (info != null && info.groupFormed && !info.isGroupOwner && info.groupOwnerAddress != null) {
+                InetAddress sender = info.groupOwnerAddress;
+                new Thread(() -> collect(from, sender, port, key)).start();
+            } else if (tries > 0) {
+                main.postDelayed(() -> waitForNetwork(from, port, key, tries - 1), 500);
+            } else {
+                showChooser("Could not reach the other phone. Keep them close and try again.");
+            }
+        }));
+    }
+
+    private void collect(int from, InetAddress sender, int port, byte[] key) {
+        try (Socket s = new Socket()) {
             if (from != session) return;
             socket = s;
-            s.connect();
+            s.connect(new InetSocketAddress(sender, port), 10000);
+            s.setSoTimeout(30000);
             DataInputStream in = new DataInputStream(s.getInputStream());
             int count = in.readInt();
             if (count < 1 || count > MAX_PHOTOS) throw new IOException("bad transfer");
@@ -488,7 +525,7 @@ public class QuickDropActivity extends Activity implements TextureView.SurfaceTe
                 }
                 byte[] sealed = new byte[length];
                 for (int at = 0; at < length; ) {
-                    int n = in.read(sealed, at, Math.min(8192, length - at));
+                    int n = in.read(sealed, at, Math.min(65536, length - at));
                     if (n < 0) throw new IOException("connection lost");
                     at += n;
                     say(from, "Receiving " + (i + 1) + " of " + count + "  " + (at * 100L / length) + "%");

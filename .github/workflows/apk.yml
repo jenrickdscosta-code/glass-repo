@@ -12,7 +12,14 @@ jobs:
       - run: rustup target add armv7-linux-androideabi aarch64-linux-android
       - run: cargo install cargo-ndk
       - run: chmod +x rust-glass/examples/launcher/android/gradlew
+      # One signing key for all builds, so a new APK installs over the last one.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore
       - run: bash rust-glass/examples/launcher/build.sh
+        env:
+          ANDROID_USER_HOME: /home/runner/.android
       - uses: actions/upload-artifact@v4
         with:
           name: glass-launcher

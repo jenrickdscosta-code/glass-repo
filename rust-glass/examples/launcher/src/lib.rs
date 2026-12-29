@@ -54,6 +54,10 @@ pub struct Launcher {
     blur: f32,
     bend: f32,
     pub island: Island,
+    /// Started once with a waker, to ask for a frame when the status changes.
+    pub watch: Option<Box<dyn FnOnce(rust_glass::Waker)>>,
+    /// How far a finger has pulled the page sideways.
+    drag: f32,
     wallpaper: usize,
     shown: Option<(usize, ImageId)>,
     appearance: usize,
@@ -74,6 +78,7 @@ impl Launcher {
         let (blur, bend) = (strength(), strength());
         let island = Island::new(s.next().and_then(|v| v.parse().ok()).unwrap_or(0));
         let mut launcher = Self {
+            watch: None, drag: 0.0,
             folders: Vec::new(), opened: None,
             apps, dock, query: String::new(), page: HOME, controls: Vec::new(), tap: true, glass: None,
             blur, bend, island, wallpaper, shown: None, appearance, tint, open, save, saved: String::new(),
@@ -108,6 +113,8 @@ impl Launcher {
         let input = &ctx.input;
         let start = input.press_origin;
         let moved = input.pointer.map_or(Vec2::ZERO, |p| p - start);
+        let sideways = moved.x.abs() > 2.0 * moved.y.abs() && !self.controls.iter().any(|r| r.contains(start));
+        self.drag = 0.0;
         if input.pressed {
             self.tap = true;
         }
@@ -118,11 +125,12 @@ impl Launcher {
             self.tap = false;
             return;
         }
-        if !input.released
-            || moved.x.abs() < SWIPE
-            || moved.x.abs() < 2.0 * moved.y.abs()
-            || self.controls.iter().any(|r| r.contains(start))
-        {
+        // The page follows the finger, and resists past the first and last page.
+        if input.down && sideways && moved.x.abs() > 12.0 {
+            let end = (self.page == CUSTOMIZE && moved.x > 0.0) || (self.page == APPS && moved.x < 0.0);
+            self.drag = if end { moved.x / 4.0 } else { moved.x };
+        }
+        if !input.released || !sideways || moved.x.abs() < SWIPE {
             return;
         }
         let next = if moved.x < 0.0 { (self.page + 1).min(APPS) } else { self.page.saturating_sub(1) };
@@ -377,6 +385,11 @@ impl App for Launcher {
         }
         // No shadows or edge effects: much less work for a weak GPU.
         ctx.quality = Quality::Low;
+        if let Some(waker) = ctx.waker()
+            && let Some(watch) = self.watch.take()
+        {
+            watch(waker);
+        }
         for a in &mut self.apps {
             if a.icon.len() == (ICON * ICON * 4) as usize {
                 a.image = Some(ctx.add_image(ICON, ICON, std::mem::take(&mut a.icon)));
@@ -408,8 +421,11 @@ impl App for Launcher {
             self.dock(ctx, dock);
         }
 
-        // A new page slides in from its side.
-        let at = ctx.animate(Id::new("turn"), self.page as f32, Tuning::new(0.3, 1.0));
+        // The page stays with a finger, and a new one slides in from where it
+        // was let go.
+        let target = self.page as f32 - self.drag / safe.width().max(1.0);
+        let spring = Tuning::new(if self.drag == 0.0 { 0.3 } else { 0.06 }, 1.0);
+        let at = ctx.animate(Id::new("turn"), target, spring);
         let shift = vec2((self.page as f32 - at) * safe.width(), 0.0);
         let area = Rect::from_min_size(area.min + shift, vec2(area.width(), area.height()));
         self.controls.clear();

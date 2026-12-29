@@ -30,7 +30,6 @@ pub struct Island {
     expanded: bool,
     /// Where it was drawn last.
     pub rect: Rect,
-    read_at: f64,
     /// How often the phone was twisted and brought back, as last read. Each
     /// one opens the island, or closes it.
     twists: Option<u32>,
@@ -46,16 +45,11 @@ impl Island {
             battery: None,
             expanded: false,
             rect: Rect::from_min_size(vec2(0.0, 0.0), vec2(0.0, 0.0)),
-            read_at: f64::MIN,
             twists: None,
         }
     }
 
     fn read(&mut self, ctx: &mut Context) {
-        if ctx.time - self.read_at < 0.25 {
-            return;
-        }
-        self.read_at = ctx.time;
         self.media = None;
         for line in (self.source)().lines() {
             let f: Vec<&str> = line.split('\t').collect();
@@ -100,7 +94,6 @@ impl Island {
 
     pub fn show(&mut self, ctx: &mut Context, apps: &[AppEntry], open: &mut dyn FnMut(&str), tap: bool) {
         self.read(ctx);
-        ctx.request_repaint_after(std::time::Duration::from_millis(300));
         if self.style == OFF {
             self.expanded = false;
             self.rect = Rect::from_min_size(vec2(0.0, 0.0), vec2(0.0, 0.0));

@@ -3,6 +3,8 @@ use jni::objects::JObject;
 use jni::{JValue, JavaVM};
 use rust_glass::Options;
 use rust_glass::android_activity::AndroidApp;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 fn open(app: &AndroidApp, package: &str) {
     // SAFETY: android-activity keeps the VM and activity alive while we run.
@@ -55,7 +57,26 @@ fn android_main(app: AndroidApp) {
         }),
     );
     launcher.set_library(&std::fs::read_to_string(dir.join("library.tsv")).unwrap_or_default());
-    launcher.island.source = Box::new(move || std::fs::read_to_string(&status).unwrap_or_default());
+    // A thread reads the status file, so the screen is drawn again only when
+    // it changed. It ends when the launcher is gone.
+    let text = Arc::new(Mutex::new(std::fs::read_to_string(&status).unwrap_or_default()));
+    let weak = Arc::downgrade(&text);
+    launcher.island.source = Box::new(move || text.lock().map(|t| t.clone()).unwrap_or_default());
+    launcher.watch = Some(Box::new(move |waker| {
+        std::thread::spawn(move || {
+            while let Some(text) = weak.upgrade() {
+                let now = std::fs::read_to_string(&status).unwrap_or_default();
+                if let Ok(mut text) = text.lock()
+                    && *text != now
+                {
+                    *text = now;
+                    waker.wake();
+                }
+                drop(text);
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+    }));
     if let Err(e) = rust_glass::run(app, Options { render_scale: 0.67, ..Options::default() }, launcher) {
         log::error!("{e}");
     }

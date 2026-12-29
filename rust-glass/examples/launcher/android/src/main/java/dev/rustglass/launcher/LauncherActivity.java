@@ -2,6 +2,8 @@ package dev.rustglass.launcher;
 
 import android.app.AlertDialog;
 import android.app.role.RoleManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -290,6 +292,7 @@ public class LauncherActivity extends GlassActivity {
         super.onPause();
     }
 
+    private static final int NEARBY = 2;
     private Runnable watching;
     private int twists;
     /** When the phone was last turned far enough, or 0. */
@@ -325,6 +328,46 @@ public class LauncherActivity extends GlassActivity {
         @Override
         public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        // Once the launcher is in front, so no other popup is in the way.
+        if (focused) askToReceive();
+    }
+
+    /** Asks once for what receiving a QuickDrop needs, so QuickDrop need not be opened first. */
+    private void askToReceive() {
+        SharedPreferences prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        if (Build.VERSION.SDK_INT < 29 || prefs.getBoolean("asked_nearby", false)) return;
+        prefs.edit().putBoolean("asked_nearby", true).apply();
+        for (String p : QuickDropActivity.permissions()) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(QuickDropActivity.permissions(), NEARBY);
+                return;
+            }
+        }
+        askForBluetooth();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        super.onRequestPermissionsResult(request, names, results);
+        if (request == NEARBY) askForBluetooth();
+    }
+
+    /** Android's own popup, if QuickDrop may use Bluetooth and it is off. */
+    private void askForBluetooth() {
+        for (String p : QuickDropActivity.permissions()) {
+            if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) return;
+        }
+        BluetoothManager manager = getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        if (adapter != null && !adapter.isEnabled()) {
+            // Started for a result so that the popup knows which app asks.
+            startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), 3);
+        }
+    }
 
     private void writeStatus() {
         StringBuilder out = new StringBuilder();

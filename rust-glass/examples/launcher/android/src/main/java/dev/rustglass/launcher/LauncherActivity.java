@@ -271,6 +271,10 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        // Someone close by is sharing: open QuickDrop ready to receive.
+        watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
+                .putExtra("receive", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)));
         SensorManager sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
         Sensor gravity = sensors.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gravity == null) gravity = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
@@ -280,11 +284,13 @@ public class LauncherActivity extends GlassActivity {
     @Override
     protected void onPause() {
         handler.removeCallbacks(status);
+        if (watching != null) watching.run();
         ((SensorManager) getSystemService(SENSOR_SERVICE)).unregisterListener(twist);
         twisted = 0;
         super.onPause();
     }
 
+    private Runnable watching;
     private int twists;
     /** When the phone was last turned far enough, or 0. */
     private long twisted;

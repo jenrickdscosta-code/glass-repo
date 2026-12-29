@@ -121,6 +121,10 @@ public class QuickDropActivity extends Activity {
     /** Changes when a transfer ends, so its late callbacks are ignored. */
     private volatile int session;
     private boolean busy;
+    private boolean resumed;
+    /** On the first screen, where a sender close by starts receiving. */
+    private boolean atHome;
+    private Runnable watching;
     private List<Uri> files = new ArrayList<>();
 
     private TextView status;
@@ -143,8 +147,33 @@ public class QuickDropActivity extends Activity {
         Intent intent = getIntent();
         files = shared(intent);
         showHome(null);
-        if (files.isEmpty()) askForBluetooth();
-        else start(true);
+        if (!files.isEmpty()) start(true);
+        else if (intent.getBooleanExtra("receive", false)) start(false);
+        else askForBluetooth();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        watch();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        stopWatching();
+        super.onPause();
+    }
+
+    private void watch() {
+        stopWatching();
+        if (resumed && atHome && files.isEmpty()) watching = Nearby.watch(this, () -> start(false));
+    }
+
+    private void stopWatching() {
+        if (watching != null) watching.run();
+        watching = null;
     }
 
     /** The files of a Share from another app. */
@@ -263,9 +292,13 @@ public class QuickDropActivity extends Activity {
         }));
         add(l, pill("My name and photo", v -> showProfile()));
         setContentView(l);
+        atHome = true;
+        watch();
     }
 
     private void showProfile() {
+        atHome = false;
+        stopWatching();
         LinearLayout l = column();
         l.setBackgroundColor(Color.BLACK);
         l.setGravity(Gravity.CENTER);
@@ -409,7 +442,7 @@ public class QuickDropActivity extends Activity {
 
     // ----- permissions and radios -----
 
-    private String[] permissions() {
+    static String[] permissions() {
         List<String> wanted = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 31) {
             wanted.add(Manifest.permission.BLUETOOTH_ADVERTISE);
@@ -530,6 +563,8 @@ public class QuickDropActivity extends Activity {
     }
 
     private void stopSession() {
+        atHome = false;
+        stopWatching();
         session++;
         busy = false;
         status = null;
@@ -759,6 +794,20 @@ public class QuickDropActivity extends Activity {
                         new ScanFilter.Builder().setServiceUuid(new ParcelUuid(SERVICE)).build()),
                 new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(),
                 scanning);
+        // A Glass Launcher close by hears this and starts receiving.
+        advertiser = adapter().getBluetoothLeAdvertiser();
+        if (advertiser != null) {
+            advertising = new AdvertiseCallback() {};
+            advertiser.startAdvertising(
+                    new AdvertiseSettings.Builder()
+                            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+                            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                            .setConnectable(false)
+                            .setTimeout(0)
+                            .build(),
+                    new AdvertiseData.Builder().addServiceUuid(new ParcelUuid(Nearby.SENDING)).build(),
+                    advertising);
+        }
         // Phones differ in signal strength, so there is a way round.
         LinearLayout screen = (LinearLayout) status.getParent();
         main.postDelayed(() -> {
@@ -773,6 +822,7 @@ public class QuickDropActivity extends Activity {
     private void connect(int from, BluetoothDevice device, int psm) {
         if (from != session || scanner == null) return;
         stopFinding();
+        stopAnnouncing();
         say(from, "Connecting...");
         watchdog(from, 20000);
         List<Uri> chosen = new ArrayList<>(files);

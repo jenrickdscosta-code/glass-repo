@@ -25,10 +25,6 @@ pub struct Island {
     pub source: Box<dyn FnMut() -> String>,
     /// The launcher may read what is playing.
     pub access: bool,
-    /// The privacy screen is on, as Android last said.
-    pub privacy: bool,
-    /// A bank message waits. Only that is known here, never its words.
-    bank: bool,
     media: Option<Media>,
     battery: Option<(u8, bool)>,
     expanded: bool,
@@ -45,8 +41,6 @@ impl Island {
             style: style.min(OFF),
             source: Box::new(String::new),
             access: false,
-            privacy: false,
-            bank: false,
             media: None,
             battery: None,
             expanded: false,
@@ -70,8 +64,6 @@ impl Island {
                     self.twists = Some(count);
                 }
                 ["access", on] => self.access = on == "1",
-                ["privacy", on] => self.privacy = on == "1",
-                ["bank", waiting] => self.bank = waiting == "1",
                 ["battery", level, charging] => {
                     self.battery = level.parse().ok().map(|l| (l, charging == "1"));
                 }
@@ -114,9 +106,8 @@ impl Island {
         let top = ctx.screen.min.y + ((bar - small) / 2.0).max(3.0);
         let charging = self.battery.is_some_and(|b| b.1);
         let size = if self.expanded {
-            let tall = if self.bank { 132.0 } else if self.media.is_some() { 168.0 } else { 92.0 };
-            vec2(ctx.screen.width() - 24.0, tall)
-        } else if self.bank || self.media.is_some() || charging {
+            vec2(ctx.screen.width() - 24.0, if self.media.is_some() { 168.0 } else { 92.0 })
+        } else if self.media.is_some() || charging {
             vec2(176.0, small)
         } else {
             vec2(96.0, small)
@@ -158,13 +149,7 @@ impl Island {
             let y = rect.min.y + h / 2.0;
             let left = vec2(rect.min.x + small / 2.0 + 2.0, y);
             let right = rect.max.x - small / 2.0 - 4.0;
-            if self.bank {
-                let text = ctx.text.layout("Hidden", &TextStyle::new(13.0).weight(Weight::Semibold));
-                let at = Rect::from_center_size(vec2(right - 14.0, y), text.size);
-                let mut p = ctx.painter(layer, Rect::EVERYTHING);
-                p.icon(left, 17.0, Icon::Bell, ink);
-                p.text_centered(at, &text, ink, 1.0);
-            } else if let Some(m) = &self.media {
+            if let Some(m) = &self.media {
                 let playing = m.playing;
                 let mut p = ctx.painter(layer, Rect::EVERYTHING);
                 match art {
@@ -191,22 +176,7 @@ impl Island {
             };
             let small_text = TextStyle::new(13.0);
             let power = ctx.text.layout(&power, &small_text);
-            if self.bank {
-                let title = ctx.text.layout("Bank message hidden", &TextStyle::new(16.0).weight(Weight::Semibold));
-                let action = ctx.text.layout("Open", &TextStyle::new(15.0).weight(Weight::Semibold));
-                let row = |dy: f32, size: Vec2| Rect::from_center_size(vec2(middle, rect.min.y + dy), size);
-                let button = row(92.0, vec2(132.0, 44.0));
-                let id = Id::new("island open bank");
-                let r = ctx.interact(id, button, Rect::EVERYTHING, layer, Sense::Click);
-                ctx.access_label(id, "Open the bank message");
-                if r.clicked() && tap {
-                    open("bank:open");
-                }
-                let mut p = ctx.painter(layer, rect);
-                p.text_centered(row(36.0, title.size), &title, ink, 1.0);
-                p.fill(button, Corner::Capsule, ink.alpha(if r.held { 0.3 } else { 0.18 }));
-                p.text_centered(row(92.0, action.size), &action, ink, 1.0);
-            } else if let Some(m) = &self.media {
+            if let Some(m) = &self.media {
                 let cut = |s: &str| s.chars().take(28).collect::<String>();
                 let title = ctx.text.layout(&cut(&m.title), &TextStyle::new(16.0).weight(Weight::Semibold));
                 let artist = ctx.text.layout(&cut(&m.artist), &small_text);

@@ -358,14 +358,8 @@ impl Launcher {
         ui.heading("Dynamic Island");
         let response = ui.add(Segmented::new(&mut self.island.style, &island::STYLES).width(width));
         self.controls.push(response.rect);
-        ui.heading("Privacy screen");
-        ui.label("Black while the phone leans sideways");
-        let state = if self.island.privacy { "Turn off" } else { "Turn on" };
-        if ui.button(state).clicked() && self.tap {
-            (self.open)("privacy:toggle");
-        }
         if !self.island.access {
-            ui.label("To show your music and hide bank messages:");
+            ui.label("To show your music:");
             if ui.button("Allow notification access").clicked() && self.tap {
                 (self.open)("notifications:");
             }

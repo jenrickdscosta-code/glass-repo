@@ -38,9 +38,6 @@ android {
 }
 
 dependencies {
-    // "Hey Ultron", fetched by ../wake-files.sh. Its Java side is in Kotlin.
-    implementation(files("libs/sherpa-onnx.aar"))
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.20")
     // The version android-activity 0.6 is written for.
     implementation("androidx.games:games-activity:4.4.0")
     implementation("androidx.appcompat:appcompat:1.7.1")

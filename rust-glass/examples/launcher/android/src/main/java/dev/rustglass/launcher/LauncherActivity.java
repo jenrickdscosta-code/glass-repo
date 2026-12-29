@@ -50,7 +50,6 @@ public class LauncherActivity extends GlassActivity {
     /** Width and height of an icon in pixels, as in lib.rs. */
     private static final int ICON = 144;
     private static final String QUICKDROP = "quickdrop";
-    private static final String ASSISTANT = "assistant";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -92,10 +91,7 @@ public class LauncherActivity extends GlassActivity {
         for (Iterator<ResolveInfo> it = apps.iterator(); it.hasNext(); ) {
             ResolveInfo r = it.next();
             if (!r.activityInfo.packageName.equals(getPackageName())) continue;
-            if (r.activityInfo.name.equals(QuickDropActivity.class.getName())
-                    || r.activityInfo.name.equals(AssistantActivity.class.getName())) {
-                own.add(r);
-            }
+            if (r.activityInfo.name.equals(QuickDropActivity.class.getName())) own.add(r);
             it.remove();
         }
         apps.addAll(0, own);
@@ -127,8 +123,7 @@ public class LauncherActivity extends GlassActivity {
 
     /** What the launcher calls an app: its package, except for QuickDrop. */
     private String key(ResolveInfo r) {
-        if (!r.activityInfo.packageName.equals(getPackageName())) return r.activityInfo.packageName;
-        return r.activityInfo.name.equals(AssistantActivity.class.getName()) ? ASSISTANT : QUICKDROP;
+        return r.activityInfo.packageName.equals(getPackageName()) ? QUICKDROP : r.activityInfo.packageName;
     }
 
     /** The folders of the App Library: a name, then its packages, with tabs. */
@@ -137,9 +132,8 @@ public class LauncherActivity extends GlassActivity {
         for (ResolveInfo r : apps) {
             all.put(key(r), r.activityInfo.applicationInfo);
         }
-        // QuickDrop and the assistant have no package of their own to ask about.
+        // QuickDrop has no package of its own to ask about.
         boolean drop = all.remove(QUICKDROP) != null;
-        boolean assistant = all.remove(ASSISTANT) != null;
 
         Map<String, Long> installed = new HashMap<>();
         for (String pkg : all.keySet()) {
@@ -174,7 +168,6 @@ public class LauncherActivity extends GlassActivity {
             folders.get(folderOf(app.getKey(), app.getValue())).add(app.getKey());
         }
         if (drop) folders.get("Utilities").add(0, QUICKDROP);
-        if (assistant) folders.get("Utilities").add(0, ASSISTANT);
         try (PrintWriter out = new PrintWriter(getFilesDir() + "/library.tsv", "UTF-8")) {
             for (Map.Entry<String, List<String>> folder : folders.entrySet()) {
                 out.println(folder.getKey() + "\t" + String.join("\t", folder.getValue()));
@@ -280,7 +273,6 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
-        WakeService.sync(this);
         // Someone close by is sharing: open QuickDrop ready to receive.
         watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
                 .putExtra("receive", true)
@@ -458,8 +450,6 @@ public class LauncherActivity extends GlassActivity {
                     ? new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                     : pkg.equals(QUICKDROP)
                     ? new Intent(this, QuickDropActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    : pkg.equals(ASSISTANT)
-                    ? new Intent(this, AssistantActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     : getPackageManager().getLaunchIntentForPackage(pkg);
             if (i == null) return;
             if (!pkg.equals("notifications:")) {

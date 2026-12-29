@@ -4,15 +4,6 @@
     <!-- Haptic feedback through the vibrator. -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
-    <!-- The assistant: talking to it, and timers and alarms. -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
-    <!-- "Hey Ultron": listening in the background, and popping up. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
-
     <!-- QuickDrop: Bluetooth finds the other phone, Wi-Fi Direct sends. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
@@ -33,13 +24,6 @@
     <!-- The apps that act on selected text (Translate...), listed in the text
          toolbar as in any text field. -->
     <queries>
-        <!-- The assistant's ears and voice. -->
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
         <!-- The apps for the dock. -->
         <intent>
             <action android:name="android.intent.action.DIAL" />
@@ -108,33 +92,6 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
-
-        <!-- The assistant, a card over the screen. It can also be chosen as
-             the phone's digital assistant. -->
-        <activity
-            android:name=".AssistantActivity"
-            android:exported="true"
-            android:icon="@drawable/assistant"
-            android:label="Assistant"
-            android:excludeFromRecents="true"
-            android:taskAffinity="dev.rustglass.assistant"
-            android:windowSoftInputMode="adjustResize"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.ASSIST" />
-                <action android:name="android.intent.action.VOICE_COMMAND" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
-
-        <service
-            android:name=".WakeService"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
 
         <!-- Lets the island see and control what is playing. -->
         <service

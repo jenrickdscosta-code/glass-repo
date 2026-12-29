@@ -3,6 +3,10 @@
 
     <!-- Haptic feedback through the vibrator. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The lock screen comes up as the screen turns off. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- QuickDrop: Bluetooth finds the other phone, Wi-Fi Direct sends. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -92,6 +96,24 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".LockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:enableOnBackInvokedCallback="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity="dev.rustglass.lock"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <service
+            android:name=".LockService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows the lock screen when the screen turns off" />
+        </service>
 
         <!-- Lets the island see and control what is playing. -->
         <service

@@ -34,7 +34,14 @@ struct Folder {
     apps: Vec<usize>,
 }
 
+/// A photo as width, height and RGBA pixels.
+type Photo = (u32, u32, Vec<u8>);
+
 pub struct Launcher {
+    /// Reads the photo chosen for the home screen.
+    pub photo: Box<dyn FnMut() -> Option<Photo>>,
+    /// The photo on screen: which one, its image, its size and if it is dark.
+    own: Option<(u64, Option<(ImageId, Vec2, bool)>)>,
     folders: Vec<Folder>,
     /// The folder shown in full.
     opened: Option<usize>,
@@ -78,6 +85,7 @@ impl Launcher {
         let (blur, bend) = (strength(), strength());
         let island = Island::new(s.next().and_then(|v| v.parse().ok()).unwrap_or(0));
         let mut launcher = Self {
+            photo: Box::new(|| None), own: None,
             watch: None, drag: 0.0,
             folders: Vec::new(), opened: None,
             apps, dock, query: String::new(), page: HOME, controls: Vec::new(), tap: true, glass: None,
@@ -140,7 +148,28 @@ impl Launcher {
         }
     }
 
+    /// Loads the chosen photo when it changes.
+    fn load_photo(&mut self, ctx: &mut Context) {
+        let wanted = self.island.wall;
+        if self.own.map_or(0, |o| o.0) == wanted {
+            return;
+        }
+        if let Some((_, Some((old, ..)))) = self.own.take() {
+            ctx.remove_image(old);
+        }
+        let loaded = (wanted != 0).then(|| (self.photo)()).flatten().map(|(w, h, pixels)| {
+            // Text is white over a dark picture and black over a light one.
+            let light: u64 = pixels.chunks_exact(4).step_by(97)
+                .map(|p| (u64::from(p[0]) * 3 + u64::from(p[1]) * 6 + u64::from(p[2])) / 10)
+                .sum();
+            let dark = light / (pixels.len() as u64 / 4).div_ceil(97).max(1) < 120;
+            (ctx.add_image(w, h, pixels), vec2(w as f32, h as f32), dark)
+        });
+        self.own = Some((wanted, loaded));
+    }
+
     fn background(&mut self, ctx: &mut Context) {
+        self.load_photo(ctx);
         if self.shown.map(|s| s.0) != Some(self.wallpaper) {
             if let Some((_, old)) = self.shown.take() {
                 ctx.remove_image(old);
@@ -151,9 +180,19 @@ impl Launcher {
         ctx.theme.dark = match self.appearance {
             1 => false,
             2 => true,
-            _ => art::WALLPAPERS[self.wallpaper].dark,
+            _ => match self.own {
+                Some((_, Some((.., dark)))) => dark,
+                _ => art::WALLPAPERS[self.wallpaper].dark,
+            },
         };
-        if let Some((_, image)) = self.shown {
+        if let Some((_, Some((image, size, _)))) = self.own {
+            // Fills the screen, cutting the sides or the ends evenly.
+            let screen = ctx.screen;
+            let scale = (screen.width() / size.x).max(screen.height() / size.y);
+            let part = vec2(screen.width() / (size.x * scale), screen.height() / (size.y * scale));
+            let uv = Rect::from_min_size(vec2((1.0 - part.x) / 2.0, (1.0 - part.y) / 2.0), part);
+            ctx.background().image(screen, 0.0, image, uv, Color::WHITE);
+        } else if let Some((_, image)) = self.shown {
             let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
             let screen = ctx.screen;
             ctx.background().image(screen, 0.0, image, uv, Color::WHITE);
@@ -358,6 +397,21 @@ impl Launcher {
         ui.heading("Dynamic Island");
         let response = ui.add(Segmented::new(&mut self.island.style, &island::STYLES).width(width));
         self.controls.push(response.rect);
+        ui.heading("Your photos");
+        if ui.button("Home screen photo").clicked() && self.tap {
+            (self.open)("wall:home");
+        }
+        if ui.button("Lock screen photo").clicked() && self.tap {
+            (self.open)("wall:lock");
+        }
+        if ui.button("Remove photos").clicked() && self.tap {
+            (self.open)("wall:reset");
+        }
+        ui.heading("Lock screen");
+        let state = if self.island.lock { "Turn off" } else { "Turn on" };
+        if ui.button(state).clicked() && self.tap {
+            (self.open)("lock:toggle");
+        }
         if !self.island.access {
             ui.label("To show your music:");
             if ui.button("Allow notification access").clicked() && self.tap {

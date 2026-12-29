@@ -29,6 +29,7 @@ import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.widget.Toast;
 import android.provider.Settings;
 import android.os.Build;
 import android.os.Bundle;
@@ -273,6 +274,7 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        LockService.sync(this);
         // Someone close by is sharing: open QuickDrop ready to receive.
         watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
                 .putExtra("receive", true)
@@ -369,6 +371,36 @@ public class LauncherActivity extends GlassActivity {
         }
     }
 
+    private static final int PICK_HOME = 11;
+    private static final int PICK_LOCK = 12;
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if ((request != PICK_HOME && request != PICK_LOCK) || result != RESULT_OK || data == null) return;
+        Uri photo = data.getData();
+        // A large photo takes a moment; the launcher stays responsive.
+        new Thread(() -> {
+            try {
+                Wallpapers.keep(this, photo, request == PICK_LOCK);
+                handler.post(this::writeStatus);
+            } catch (IOException | SecurityException e) {
+                handler.post(() -> Toast.makeText(this, "That photo could not be used", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void toggleLock() {
+        boolean on = !LockService.enabled(this);
+        LockService.set(this, on);
+        if (on && !Settings.canDrawOverlays(this)) {
+            // It starts when the launcher is back with the permission.
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        }
+        writeStatus();
+    }
+
     private void writeStatus() {
         StringBuilder out = new StringBuilder();
         out.append("twist\t").append(twists).append('\n');
@@ -389,6 +421,8 @@ public class LauncherActivity extends GlassActivity {
                     .append('\t').append(field(data, MediaMetadata.METADATA_KEY_ARTIST))
                     .append('\n');
         }
+        out.append("lock\t").append(LockService.enabled(this) ? 1 : 0).append('\n');
+        out.append("wall\t").append(Wallpapers.home(this).lastModified()).append('\n');
         String now = out.toString();
         if (now.equals(written)) return;
         File next = new File(getFilesDir(), "island.tmp");
@@ -442,6 +476,22 @@ public class LauncherActivity extends GlassActivity {
 
     public void openApp(String pkg) {
         runOnUiThread(() -> {
+            if (pkg.equals("wall:home") || pkg.equals("wall:lock")) {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("image/*"), pkg.equals("wall:lock") ? PICK_LOCK : PICK_HOME);
+                return;
+            }
+            if (pkg.equals("wall:reset")) {
+                Wallpapers.home(this).delete();
+                Wallpapers.lock(this).delete();
+                writeStatus();
+                return;
+            }
+            if (pkg.equals("lock:toggle")) {
+                toggleLock();
+                return;
+            }
             if (pkg.startsWith("media:")) {
                 control(pkg);
                 return;

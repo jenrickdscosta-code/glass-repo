@@ -25,6 +25,10 @@ pub struct Island {
     pub source: Box<dyn FnMut() -> String>,
     /// The launcher may read what is playing.
     pub access: bool,
+    /// The lock screen is on, and when the home photo was chosen (0 for
+    /// none), both as Android last said.
+    pub lock: bool,
+    pub wall: u64,
     media: Option<Media>,
     battery: Option<(u8, bool)>,
     expanded: bool,
@@ -41,6 +45,8 @@ impl Island {
             style: style.min(OFF),
             source: Box::new(String::new),
             access: false,
+            lock: false,
+            wall: 0,
             media: None,
             battery: None,
             expanded: false,
@@ -64,6 +70,8 @@ impl Island {
                     self.twists = Some(count);
                 }
                 ["access", on] => self.access = on == "1",
+                ["lock", on] => self.lock = on == "1",
+                ["wall", chosen] => self.wall = chosen.parse().unwrap_or(0),
                 ["battery", level, charging] => {
                     self.battery = level.parse().ok().map(|l| (l, charging == "1"));
                 }

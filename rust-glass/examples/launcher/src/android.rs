@@ -61,6 +61,14 @@ fn android_main(app: AndroidApp) {
     // it changed. It ends when the launcher is gone.
     let text = Arc::new(Mutex::new(std::fs::read_to_string(&status).unwrap_or_default()));
     let weak = Arc::downgrade(&text);
+    let photo = dir.join("wall_home.rgba");
+    launcher.photo = Box::new(move || {
+        let mut bytes = std::fs::read(&photo).ok()?;
+        let side = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        let (w, h) = (side(0)?, side(4)?);
+        let pixels = bytes.split_off(8);
+        (w > 0 && h > 0 && pixels.len() == w as usize * h as usize * 4).then_some((w, h, pixels))
+    });
     launcher.island.source = Box::new(move || text.lock().map(|t| t.clone()).unwrap_or_default());
     launcher.watch = Some(Box::new(move |waker| {
         std::thread::spawn(move || {

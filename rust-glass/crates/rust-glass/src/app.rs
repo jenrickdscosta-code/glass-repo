@@ -151,6 +151,11 @@ pub struct Options {
     /// layout made for a desktop window still fits. Ignored on desktop, where
     /// [`Self::min_size`] limits the window instead.
     pub min_points: Option<(f32, f32)>,
+    /// Android: draws at this part of the screen's resolution, from 0.5 to 1,
+    /// and lets the system scale the picture up. Glass costs by the pixel, so
+    /// a lower value is much faster and a little softer. The layout stays the
+    /// same size. Ignored elsewhere.
+    pub render_scale: f32,
 }
 
 impl Default for Options {
@@ -166,6 +171,7 @@ impl Default for Options {
             title_bar_follows_theme: true,
             title_bar_colors: None,
             min_points: None,
+            render_scale: 1.0,
         }
     }
 }
@@ -454,20 +460,27 @@ impl<A: App> Host<A> {
             let [left, top, right, bottom] = [0.0; 4];
             let (sw, sh) = (s.width as f64 - left - right, s.height as f64 - top - bottom);
             let fit = (sw / w.max(1.0) as f64).min(sh / h.max(1.0) as f64);
-            return ppp.min(fit).max(0.5);
+            return ppp.min(fit).max(0.5) * self.render_scale();
         }
-        ppp
+        ppp * self.render_scale()
+    }
+
+    /// Pixels drawn for each pixel of the window, see [`Options::render_scale`].
+    fn render_scale(&self) -> f64 {
+        if cfg!(target_os = "android") { f64::from(self.options.render_scale.clamp(0.5, 1.0)) } else { 1.0 }
     }
 
     fn frame(&mut self) {
         let Some(live) = &self.live else { return };
         let ppp = self.ppp(&live.window) as f32;
+        let k = self.render_scale();
         let Some(live) = &mut self.live else { return };
         let Some((surface, config)) = &mut live.surface else { return };
-        let PhysicalSize { width, height } = live.window.inner_size();
-        if width == 0 || height == 0 {
+        let window = live.window.inner_size();
+        if window.width == 0 || window.height == 0 {
             return;
         }
+        let (width, height) = (scaled(window.width, k), scaled(window.height, k));
         if (width, height) != (config.width, config.height) {
             config.width = width;
             config.height = height;
@@ -493,7 +506,7 @@ impl<A: App> Host<A> {
         #[cfg(target_os = "android")]
         {
             let px = crate::android::insets();
-            let insets = px.map(|v| v / ppp);
+            let insets = px.map(|v| v * k as f32 / ppp);
             // A field the keyboard now covers scrolls into view.
             // The keyboard grows or changes height (it animates, and its
             // suggestion row can arrive late): reveal again for a while, as
@@ -535,7 +548,7 @@ impl<A: App> Host<A> {
         #[cfg(target_os = "android")]
         {
             self.keyboard.sync(&self.android, self.ctx.ime_field.as_ref());
-            self.text_toolbar.sync(&self.android, self.ctx.text_toolbar.as_ref(), ppp);
+            self.text_toolbar.sync(&self.android, self.ctx.text_toolbar.as_ref(), ppp / k as f32);
             live.ime = self.ctx.ime_area;
         }
         #[cfg(not(target_os = "android"))]
@@ -924,7 +937,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.touch_mode(false);
-                let p = position.to_logical::<f32>(ppp);
+                let p = position.to_logical::<f32>(ppp / self.render_scale());
                 self.events.push(Event::PointerMoved(vec2(p.x, p.y)));
             }
             WindowEvent::CursorLeft { .. } => self.events.push(Event::PointerLeft),
@@ -938,7 +951,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
             WindowEvent::Touch(t) => {
                 // Every finger is reported for gestures such as a pinch.
                 use winit::event::TouchPhase as P;
-                let p = t.location.to_logical::<f32>(ppp);
+                let p = t.location.to_logical::<f32>(ppp / self.render_scale());
                 let p = vec2(p.x, p.y);
                 let known = self.fingers.contains(&t.id);
                 let phase = match t.phase {
@@ -994,7 +1007,7 @@ impl<A: App> ApplicationHandler<HostEvent> for Host<A> {
                 let d = match delta {
                     MouseScrollDelta::LineDelta(x, y) => vec2(x, y) * 56.0,
                     MouseScrollDelta::PixelDelta(p) => {
-                        let p = p.to_logical::<f32>(ppp);
+                        let p = p.to_logical::<f32>(ppp / self.render_scale());
                         vec2(p.x, p.y)
                     }
                 };
@@ -1129,6 +1142,11 @@ impl Live {
         self.surface = Some((surface, config));
         Ok(())
     }
+}
+
+/// `pixels` of the window as pixels of a picture drawn at `scale`.
+fn scaled(pixels: u32, scale: f64) -> u32 {
+    ((f64::from(pixels) * scale).round() as u32).max(1)
 }
 
 /// A frame this long has missed a refresh at 60 Hz.

@@ -56,7 +56,7 @@ fn android_main(app: AndroidApp) {
     );
     launcher.set_library(&std::fs::read_to_string(dir.join("library.tsv")).unwrap_or_default());
     launcher.island.source = Box::new(move || std::fs::read_to_string(&status).unwrap_or_default());
-    if let Err(e) = rust_glass::run(app, Options::default(), launcher) {
+    if let Err(e) = rust_glass::run(app, Options { render_scale: 0.67, ..Options::default() }, launcher) {
         log::error!("{e}");
     }
 }

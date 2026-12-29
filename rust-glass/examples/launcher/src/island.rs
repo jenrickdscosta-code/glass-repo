@@ -31,7 +31,8 @@ pub struct Island {
     /// Where it was drawn last.
     pub rect: Rect,
     read_at: f64,
-    /// How often the phone was twisted and brought back, as last read.
+    /// How often the phone was twisted and brought back, as last read. Each
+    /// one opens the island, or closes it.
     twists: Option<u32>,
 }
 
@@ -63,7 +64,7 @@ impl Island {
                     let count: u32 = count.parse().unwrap_or(0);
                     // The first read only notes the count.
                     if self.twists.is_some_and(|before| count > before) {
-                        self.expanded = true;
+                        self.expanded = !self.expanded;
                         ctx.haptic(Feel::Tick);
                     }
                     self.twists = Some(count);

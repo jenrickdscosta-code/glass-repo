@@ -73,6 +73,7 @@
         <!-- An app of its own in every launcher. -->
         <activity
             android:name=".QuickDropActivity"
+            android:enableOnBackInvokedCallback="false"
             android:exported="true"
             android:icon="@drawable/quickdrop"
             android:label="QuickDrop"

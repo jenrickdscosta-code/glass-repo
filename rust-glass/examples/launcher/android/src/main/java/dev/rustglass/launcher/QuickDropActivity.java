@@ -1,6 +1,12 @@
 package dev.rustglass.launcher;
 
 import android.Manifest;
+import android.widget.ProgressBar;
+import android.util.TypedValue;
+import android.text.TextUtils;
+import android.graphics.drawable.RippleDrawable;
+import android.content.res.ColorStateList;
+import android.content.ActivityNotFoundException;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
@@ -128,6 +134,12 @@ public class QuickDropActivity extends Activity {
     private List<Uri> files = new ArrayList<>();
 
     private TextView status;
+    private ProgressBar bar;
+    /** The buttons of the card, replaced by Cancel while files move. */
+    private LinearLayout actions;
+    /** The last file received, for the Open button. */
+    private Uri lastUri;
+    private String lastType;
     private WifiP2pManager wifi;
     private WifiP2pManager.Channel channel;
     private BluetoothLeAdvertiser advertiser;
@@ -220,27 +232,20 @@ public class QuickDropActivity extends Activity {
 
     // ----- screens -----
 
+    // Night blue, white, and one light: the moment two phones touch.
+    private static final int INK = 0xFF081028;
+    private static final int TIDE = 0xFF17357E;
+    private static final int GLASS = 0x24FFFFFF;
+    private static final int SOFT = 0xB3FFFFFF;
+    private static final int DONE = 0xFF6EF2B0;
+    private static final int FAILED = 0xFFFFA99C;
+
     private int dp(int v) {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setGravity(Gravity.CENTER_HORIZONTAL);
-        l.setPadding(dp(24), dp(48), dp(24), dp(32));
-        return l;
-    }
-
-    private TextView text(String s, int size) {
-        TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(size);
-        t.setTextColor(Color.WHITE);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, dp(8), 0, dp(8));
-        t.setShadowLayer(dp(4), 0, dp(1), 0x99000000);
-        return t;
+    private static GradientDrawable fade(int top, int bottom) {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, bottom});
     }
 
     private static GradientDrawable round(int color, float radius) {
@@ -250,126 +255,325 @@ public class QuickDropActivity extends Activity {
         return d;
     }
 
-    /** A white pill, as on the card of an iPhone. */
-    private Button pill(String label, View.OnClickListener click) {
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER_HORIZONTAL);
+        return l;
+    }
+
+    private TextView text(String s, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setLineSpacing(dp(2), 1);
+        return t;
+    }
+
+    private static void strong(TextView t) {
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+    }
+
+    /** A full-width button: solid white for the main action, glass for the rest. */
+    private Button button(String label, boolean main, View.OnClickListener click) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(17);
-        b.setTextColor(Color.BLACK);
-        b.setBackground(round(Color.WHITE, dp(32)));
+        strong(b);
+        b.setTextColor(main ? INK : Color.WHITE);
+        b.setStateListAnimator(null);
+        b.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(main ? 0x33081028 : 0x40FFFFFF),
+                round(main ? Color.WHITE : GLASS, dp(18)), null));
         b.setOnClickListener(click);
         return b;
     }
 
-    private void add(LinearLayout to, View v) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(260), dp(56));
-        p.topMargin = dp(12);
+    private void add(LinearLayout to, View v, int height, int above) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, height);
+        p.topMargin = dp(above);
         to.addView(v, p);
     }
 
+    /**
+     * Shows a screen clear of the system bars and keyboard, and no wider than
+     * reads well on a tablet.
+     */
+    private void show(View background, View behind, LinearLayout content) {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackground(background.getBackground());
+        if (behind != null) root.addView(behind, new FrameLayout.LayoutParams(-1, -1));
+        FrameLayout safe = new FrameLayout(this);
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels, dp(480));
+        content.setPadding(dp(24), dp(16), dp(24), dp(20));
+        safe.addView(content, new FrameLayout.LayoutParams(width, -1, Gravity.CENTER_HORIZONTAL));
+        root.addView(safe, new FrameLayout.LayoutParams(-1, -1));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            safe.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                    insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        setContentView(root);
+        root.requestApplyInsets();
+    }
+
+    private View backdrop() {
+        View v = new View(this);
+        v.setBackground(fade(TIDE, INK));
+        return v;
+    }
+
+    /** A round picture of a person: their photo, or else their initial. */
+    private View face(String name, byte[] photo, int size) {
+        FrameLayout f = new FrameLayout(this);
+        f.setBackground(round(0xFF2B5BD7, size / 2f));
+        f.setClipToOutline(true);
+        TextView initial = text(initial(name), 1, Color.WHITE);
+        initial.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * 0.42f);
+        initial.setGravity(Gravity.CENTER);
+        f.addView(initial, new FrameLayout.LayoutParams(-1, -1));
+        Bitmap b = decode(photo);
+        if (b != null) {
+            ImageView picture = new ImageView(this);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            picture.setImageBitmap(b);
+            f.addView(picture, new FrameLayout.LayoutParams(-1, -1));
+        }
+        return f;
+    }
+
+    private static String initial(String name) {
+        return name.isEmpty() ? "?" : name.substring(0, name.offsetByCodePoints(0, 1)).toUpperCase();
+    }
+
+    /** The first screen: what just happened, then Send and Receive. */
     private void showHome(String message) {
         stopSession();
         LinearLayout l = column();
-        l.setBackgroundColor(Color.BLACK);
-        l.setGravity(Gravity.CENTER);
-        l.addView(text("QuickDrop", 34));
-        if (message != null) l.addView(text(message, 16));
-        add(l, pill("Receive", v -> {
+
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text("QuickDrop", 30, Color.WHITE);
+        strong(title);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        View me = face(myName(), myPhoto(), dp(48));
+        me.setContentDescription("Your name and photo");
+        me.setClickable(true);
+        me.setFocusable(true);
+        me.setOnClickListener(v -> showProfile());
+        top.addView(me, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        // Below the other phone at the top of the picture.
+        add(l, top, -2, 52);
+
+        if (message != null) add(l, banner(message), -2, 16);
+
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        boolean sharing = !files.isEmpty();
+        TextView heading = text(sharing
+                ? (files.size() == 1 ? name(files.get(0)) : files.size() + " files ready")
+                : "Touch tops to share", 24, Color.WHITE);
+        strong(heading);
+        add(l, heading, -2, 0);
+        add(l, text(sharing
+                ? "Open QuickDrop on the other phone and tap Receive."
+                : "One of you sends, the other receives. No internet needed.", 16, SOFT), -2, 8);
+
+        add(l, button(sharing ? (files.size() == 1 ? "Send this file" : "Send these files") : "Send files",
+                true, v -> {
+                    if (files.isEmpty()) {
+                        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                                .addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("*/*")
+                                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), PICK_FILES);
+                    } else {
+                        start(true);
+                    }
+                }), dp(58), 24);
+        add(l, button("Receive", false, v -> {
             files = new ArrayList<>();
             start(false);
-        }));
-        add(l, pill(files.isEmpty() ? "Send files" : "Send " + files.size() + " file(s)", v -> {
-            if (files.isEmpty()) {
-                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .addCategory(Intent.CATEGORY_OPENABLE)
-                        .setType("*/*")
-                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                startActivityForResult(pick, PICK_FILES);
-            } else {
-                start(true);
-            }
-        }));
-        add(l, pill("My name and photo", v -> showProfile()));
-        setContentView(l);
+        }), dp(58), 12);
+
+        show(backdrop(), new Beam(this, false), l);
         atHome = true;
         watch();
+    }
+
+    /** How the last transfer ended. */
+    private View banner(String message) {
+        boolean good = message.startsWith("Sent") || message.startsWith("Saved");
+        LinearLayout b = new LinearLayout(this);
+        b.setGravity(Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(16), dp(14), dp(12), dp(14));
+        b.setBackground(round(GLASS, dp(18)));
+        View dot = new View(this);
+        dot.setBackground(round(good ? DONE : FAILED, dp(5)));
+        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(dp(10), dp(10));
+        at.rightMargin = dp(12);
+        b.addView(dot, at);
+        b.addView(text(message, 15, Color.WHITE), new LinearLayout.LayoutParams(0, -2, 1));
+        if (message.startsWith("Saved") && lastUri != null) {
+            Uri uri = lastUri;
+            String type = lastType;
+            Button open = button("Open", false, v -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(uri, type)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                } catch (ActivityNotFoundException e) {
+                    showHome("No app here can open that file. It is in the QuickDrop folder.");
+                }
+            });
+            b.addView(open, new LinearLayout.LayoutParams(dp(84), dp(48)));
+        }
+        b.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        return b;
     }
 
     private void showProfile() {
         atHome = false;
         stopWatching();
         LinearLayout l = column();
-        l.setBackgroundColor(Color.BLACK);
-        l.setGravity(Gravity.CENTER);
-        ImageView photo = new ImageView(this);
-        photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        photo.setImageBitmap(decode(myPhoto()));
-        photo.setBackground(round(0xFF333333, dp(24)));
-        photo.setClipToOutline(true);
-        l.addView(photo, new LinearLayout.LayoutParams(dp(180), dp(180)));
+        TextView title = text("How others see you", 24, Color.WHITE);
+        strong(title);
+        add(l, title, -2, 8);
+
+        View me = face(myName(), myPhoto(), dp(168));
+        me.setContentDescription("Change your photo");
+        LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(dp(168), dp(168));
+        at.topMargin = dp(32);
+        l.addView(me, at);
+
         EditText name = new EditText(this);
         name.setText(myName());
+        name.setHint("Your name");
+        name.setHintTextColor(SOFT);
         name.setTextColor(Color.WHITE);
+        name.setTextSize(20);
         name.setGravity(Gravity.CENTER);
+        name.setSingleLine(true);
         name.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
-        add(l, name);
+        name.setBackground(round(GLASS, dp(18)));
         Runnable keep = () -> prefs().edit().putString("name", name.getText().toString().trim()).apply();
-        add(l, pill("Choose photo", v -> {
+        View.OnClickListener choose = v -> {
             keep.run();
             startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("image/*"), PICK_PHOTO);
-        }));
-        add(l, pill("Done", v -> {
+        };
+        me.setOnClickListener(choose);
+        Button change = button("Change photo", false, choose);
+        add(l, change, dp(48), 16);
+        add(l, name, dp(58), 12);
+
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        add(l, button("Save", true, v -> {
             keep.run();
             showHome(null);
-        }));
-        setContentView(l);
+        }), dp(58), 12);
+        show(backdrop(), null, l);
     }
 
-    /** Waiting for the other phone. */
+    /** Waiting for the other phone, under the light that shows where it goes. */
     private void showWaiting(String title, String message) {
         LinearLayout l = column();
-        l.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0xFF1B2A4A, 0xFF4A2545}));
-        l.setGravity(Gravity.CENTER);
-        l.addView(text(title, 26));
-        status = text(message, 17);
-        l.addView(status);
-        setContentView(l);
+        // The lower half is for words; the light has the upper one.
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        TextView heading = text(title, 28, Color.WHITE);
+        strong(heading);
+        heading.setGravity(Gravity.CENTER);
+        add(l, heading, -2, 0);
+        status = text(message, 17, SOFT);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(l, status, -2, 8);
+        if (sending && !files.isEmpty()) {
+            TextView what = text(files.size() == 1 ? name(files.get(0)) : files.size() + " files", 15, Color.WHITE);
+            what.setSingleLine(true);
+            what.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            what.setPadding(dp(16), dp(10), dp(16), dp(10));
+            what.setBackground(round(GLASS, dp(20)));
+            LinearLayout.LayoutParams chip = new LinearLayout.LayoutParams(-2, -2);
+            chip.topMargin = dp(20);
+            l.addView(what, chip);
+        }
+        actions = column();
+        add(l, actions, -2, 32);
+        add(l, button("Cancel", false, v -> showHome(null)), dp(58), 12);
+        show(backdrop(), new Beam(this, true), l);
     }
 
     /** The other person, filling the screen, with what can be done. */
     private void showCard(Person other, String about, Button... buttons) {
         FrameLayout card = new FrameLayout(this);
-        card.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[] {0xFF5E7BD8, 0xFFC76B98}));
-        Bitmap face = decode(other.photo);
-        if (face != null) {
-            ImageView photo = new ImageView(this);
-            photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            photo.setImageBitmap(face);
-            card.addView(photo, new FrameLayout.LayoutParams(-1, -1));
+        View ground = new View(this);
+        ground.setBackground(fade(0xFF2B5BD7, INK));
+        Bitmap photo = decode(other.photo);
+        if (photo != null) {
+            ImageView picture = new ImageView(this);
+            picture.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            picture.setImageBitmap(photo);
+            card.addView(picture, new FrameLayout.LayoutParams(-1, -1));
+            // Darkens the foot of the photo so that the words can be read.
+            View shade = new View(this);
+            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] {0x00081028, 0x33081028, 0xF2081028}));
+            card.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        } else {
+            TextView initial = text(initial(other.name), 180, 0x40FFFFFF);
+            initial.setGravity(Gravity.CENTER);
+            card.addView(initial, new FrameLayout.LayoutParams(-1, -1));
         }
+
         LinearLayout over = column();
-        TextView name = text(other.name, 40);
-        name.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
-        over.addView(name);
-        status = text(about, 16);
-        over.addView(status);
         over.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        for (Button b : buttons) add(over, b);
-        card.addView(over, new FrameLayout.LayoutParams(-1, -1));
-        // Grows in from the top, where the other phone is.
-        card.setPivotY(0);
-        card.setScaleX(0.6f);
-        card.setScaleY(0.6f);
-        card.setAlpha(0);
-        setContentView(card);
-        card.post(() -> card.setPivotX(card.getWidth() / 2f));
-        card.animate().scaleX(1).scaleY(1).alpha(1).setDuration(350).start();
-        card.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        TextView name = text(other.name, 44, Color.WHITE);
+        name.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD));
+        name.setGravity(Gravity.CENTER);
+        name.setShadowLayer(dp(8), 0, dp(2), 0x99000000);
+        add(over, name, -2, 0);
+        status = text(about, 17, Color.WHITE);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(over, status, -2, 8);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressTintList(ColorStateList.valueOf(Beam.LIGHT));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(Beam.LIGHT));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x66FFFFFF));
+        bar.setVisibility(View.INVISIBLE);
+        add(over, bar, dp(8), 16);
+        actions = column();
+        for (Button b : buttons) add(actions, b, dp(58), 12);
+        add(over, actions, -2, 8);
+
+        // The card drops in from the top, where the other phone is.
+        over.setTranslationY(-dp(48));
+        over.setAlpha(0);
+        show(ground, card, over);
+        over.animate().translationY(0).alpha(1).setDuration(350).start();
+        over.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+    }
+
+    /** Files are moving: only Cancel is left to do. */
+    private void transferring() {
+        if (actions == null || bar == null) return;
+        actions.removeAllViews();
+        add(actions, button("Cancel", false, v -> showHome("Stopped before all files arrived")), dp(58), 12);
+        bar.setVisibility(View.VISIBLE);
+    }
+
+    /** Where the current file is; a size below one means it is not known. */
+    private void progress(int from, String message, long done, long size) {
+        onMain(from, () -> {
+            if (status != null) status.setText(message);
+            if (bar != null) {
+                bar.setIndeterminate(size <= 0);
+                if (size > 0) bar.setProgress((int) Math.min(1000, done * 1000 / size));
+            }
+        });
     }
 
     // ----- profile -----
@@ -568,6 +772,8 @@ public class QuickDropActivity extends Activity {
         session++;
         busy = false;
         status = null;
+        bar = null;
+        actions = null;
         main.removeCallbacksAndMessages(null);
         stopAnnouncing();
         stopFinding();
@@ -645,6 +851,8 @@ public class QuickDropActivity extends Activity {
         private final byte[] receiveKey;
         private long sent;
         private long received;
+        /** The name of the person at the other end, for messages. */
+        String peer = "";
 
         Link(DataInputStream in, DataOutputStream out, byte[] sendKey, byte[] receiveKey) {
             this.in = in;
@@ -809,13 +1017,12 @@ public class QuickDropActivity extends Activity {
                     advertising);
         }
         // Phones differ in signal strength, so there is a way round.
-        LinearLayout screen = (LinearLayout) status.getParent();
         main.postDelayed(() -> {
-            if (from != session || scanner == null) return;
-            add(screen, pill("Not connecting? Use the nearest", v -> {
+            if (from != session || scanner == null || actions == null) return;
+            add(actions, button("Not connecting? Use the nearest", true, v -> {
                 if (nearest[0] == null) say(from, "No receiving phone found yet");
                 else connect(from, nearest[0], best[1]);
-            }));
+            }), dp(58), 0);
         }, 8000);
     }
 
@@ -865,9 +1072,10 @@ public class QuickDropActivity extends Activity {
                 m.writeUTF(about.substring(0, Math.min(80, about.length())));
             }));
             Person other = person(reader(link.receive()));
+            link.peer = other.name;
             onMain(from, () -> {
                 watchdog(from, 70000);
-                showCard(other, "Waiting for them to accept " + about, pill("Cancel", v -> showHome(null)));
+                showCard(other, "Waiting for them to accept " + about, button("Cancel", false, v -> showHome(null)));
             });
             if (reader(link.receive()).readByte() != 1) {
                 finishSession(from, other.name + " declined");
@@ -875,6 +1083,8 @@ public class QuickDropActivity extends Activity {
             }
             onMain(from, () -> {
                 main.removeCallbacksAndMessages("watchdog");
+                transferring();
+                if (bar != null) bar.setIndeterminate(true);
                 say(from, "Starting Wi-Fi...");
                 host(from, link, secret, chosen, names, types);
             });
@@ -938,9 +1148,11 @@ public class QuickDropActivity extends Activity {
                 for (int i = 0; i < chosen.size(); i++) {
                     String name = names.get(i);
                     String type = types.get(i);
+                    long length = length(chosen.get(i));
                     wire.send(message(m -> {
                         m.writeUTF(name);
                         m.writeUTF(type);
+                        m.writeLong(length);
                     }));
                     try (InputStream file = getContentResolver().openInputStream(chosen.get(i))) {
                         if (file == null) throw new IOException("cannot open " + name);
@@ -949,14 +1161,14 @@ public class QuickDropActivity extends Activity {
                             if (n == 0) continue;
                             wire.send(chunk, n);
                             done += n;
-                            say(from, "Sending " + (i + 1) + " of " + chosen.size() + "  " + size(done));
+                            progress(from, "Sending " + (i + 1) + " of " + chosen.size() + ", " + size(done), done, length);
                         }
                     }
                     // An empty piece ends the file, so a cut one is noticed.
                     wire.send(chunk, 0);
                 }
                 if (wire.receive().length != 1) throw new IOException("the other phone stopped");
-                finishSession(from, "Sent " + chosen.size() + " file(s)");
+                finishSession(from, "Sent " + count(chosen.size()) + " to " + link.peer);
             }
         } catch (IOException | GeneralSecurityException | SecurityException e) {
             finishSession(from, "Sending failed: " + e.getMessage());
@@ -969,7 +1181,7 @@ public class QuickDropActivity extends Activity {
     private void announce() {
         begin();
         int from = session;
-        showWaiting("Ready to receive", "Hold the tops of the phones together");
+        showWaiting("Ready to receive", "Hold the top of the other phone to the top of this one");
         try {
             BluetoothAdapter adapter = adapter();
             advertiser = adapter.getBluetoothLeAdvertiser();
@@ -1030,11 +1242,12 @@ public class QuickDropActivity extends Activity {
             onMain(from, () -> {
                 main.removeCallbacksAndMessages("watchdog");
                 showCard(other, "wants to send you " + about,
-                        pill("Accept", v -> {
-                            v.setEnabled(false);
+                        button("Accept", true, v -> {
+                            transferring();
+                            if (bar != null) bar.setIndeterminate(true);
                             choice.offer(true);
                         }),
-                        pill("Decline", v -> choice.offer(false)));
+                        button("Decline", false, v -> choice.offer(false)));
             });
             Boolean accepted = choice.poll(60, TimeUnit.SECONDS);
             if (from != session) return;
@@ -1114,7 +1327,8 @@ public class QuickDropActivity extends Activity {
                 DataInputStream about = reader(wire.receive());
                 String name = about.readUTF();
                 String type = about.readUTF();
-                save(from, wire, name, type, "Receiving " + (i + 1) + " of " + count + "  ");
+                long length = about.readLong();
+                save(from, wire, name, type, length, "Receiving " + (i + 1) + " of " + count + ", ");
             }
             wire.send(new byte[] {1});
             // Gives the answer time to leave: the sender hangs up once it has it.
@@ -1123,14 +1337,14 @@ public class QuickDropActivity extends Activity {
             } catch (IOException closed) {
                 // As expected.
             }
-            finishSession(from, "Saved " + count + " file(s) in QuickDrop folders");
+            finishSession(from, "Saved " + count(count) + " in your QuickDrop folders");
         } catch (IOException | GeneralSecurityException | RuntimeException e) {
             finishSession(from, "Receiving failed: " + e.getMessage());
         }
     }
 
     /** Pictures go to the gallery's folder, everything else to Downloads. */
-    private void save(int from, Link wire, String name, String type, String progress)
+    private void save(int from, Link wire, String name, String type, long length, String label)
             throws IOException, GeneralSecurityException {
         boolean picture = type.startsWith("image/");
         ContentValues values = new ContentValues();
@@ -1151,7 +1365,7 @@ public class QuickDropActivity extends Activity {
             for (byte[] piece; (piece = wire.receive()).length > 0; ) {
                 out.write(piece);
                 done += piece.length;
-                say(from, progress + size(done));
+                progress(from, label + size(done), done, length);
             }
             whole = true;
         } finally {
@@ -1160,6 +1374,10 @@ public class QuickDropActivity extends Activity {
         ContentValues ready = new ContentValues();
         ready.put(MediaStore.MediaColumns.IS_PENDING, 0);
         getContentResolver().update(uri, ready, null, null);
+        onMain(from, () -> {
+            lastUri = uri;
+            lastType = type;
+        });
     }
 
     // ----- small things -----
@@ -1174,6 +1392,18 @@ public class QuickDropActivity extends Activity {
             }
         }
         return "file";
+    }
+
+    private long length(Uri uri) {
+        String[] column = {OpenableColumns.SIZE};
+        try (Cursor c = getContentResolver().query(uri, column, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getLong(0);
+        }
+        return -1;
+    }
+
+    private static String count(int files) {
+        return files == 1 ? "1 file" : files + " files";
     }
 
     private static String size(long bytes) {

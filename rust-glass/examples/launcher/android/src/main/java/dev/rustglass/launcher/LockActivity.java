@@ -50,14 +50,18 @@ public class LockActivity extends Activity {
     private TextView play;
     private float from;
     private boolean torch;
+    /** The phone really locked while this was up, so a later unlock is one. */
+    private boolean wasLocked;
 
     private final BroadcastReceiver events = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            // Unlocked by fingerprint: get out of the way.
+            // Unlocked by fingerprint: get out of the way. Android also says the
+            // user is present when the screen wakes before the phone has locked.
             if (Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
-                if (getSystemService(KeyguardManager.class).isDeviceSecure()) finish();
+                if (wasLocked) finish();
             } else {
+                noteLock();
                 update();
             }
         }
@@ -78,6 +82,7 @@ public class LockActivity extends Activity {
         filter.addAction(Intent.ACTION_TIME_CHANGED);
         filter.addAction(Intent.ACTION_BATTERY_CHANGED);
         filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
         registerReceiver(events, filter);
     }
 
@@ -90,7 +95,12 @@ public class LockActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        noteLock();
         update();
+    }
+
+    private void noteLock() {
+        if (getSystemService(KeyguardManager.class).isDeviceLocked()) wasLocked = true;
     }
 
     @SuppressWarnings("deprecation")

@@ -2,3 +2,7 @@ android/src/main/jniLibs/
 android/build/
 android/.gradle/
 android/local.properties
+# Downloaded by wake-files.sh
+android/libs/
+android/src/main/assets/kws/*.onnx
+android/src/main/assets/kws/tokens.txt

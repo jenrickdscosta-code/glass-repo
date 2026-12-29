@@ -280,6 +280,7 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        WakeService.sync(this);
         // Someone close by is sharing: open QuickDrop ready to receive.
         watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
                 .putExtra("receive", true)

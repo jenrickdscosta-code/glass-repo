@@ -17,10 +17,12 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.AudioManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.AlarmClock;
+import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -62,6 +64,9 @@ import org.json.JSONObject;
  */
 public class AssistantActivity extends Activity {
     private static final int MICROPHONE = 1;
+    private static final int WAKE = 2;
+    /** Whether the card is on screen, for the wake word listener. */
+    static volatile boolean visible;
     private static final String MODEL =
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent";
     private static final String KEY_PAGE = "https://aistudio.google.com/apikey";
@@ -92,18 +97,34 @@ public class AssistantActivity extends Activity {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         voice = new TextToSpeech(this, status -> voiceReady = status == TextToSpeech.SUCCESS);
         showCard();
-        if (key().isEmpty()) showKeySetup(null);
-        else if (spoken(getIntent())) listen();
+        if (spoken(getIntent())) listen();
     }
 
     /** Opened as the phone's assistant: start listening at once. */
     private static boolean spoken(Intent intent) {
-        return Intent.ACTION_ASSIST.equals(intent.getAction())
+        return intent.getBooleanExtra("wake", false)
+                || Intent.ACTION_ASSIST.equals(intent.getAction())
                 || Intent.ACTION_VOICE_COMMAND.equals(intent.getAction());
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        visible = true;
+        WakeService.assistantOpen = true;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Back from the settings that the wake word needs.
+        WakeService.sync(this);
+    }
+
+    @Override
     protected void onStop() {
+        visible = false;
+        WakeService.assistantOpen = false;
         stopListening();
         if (voice != null) voice.stop();
         super.onStop();
@@ -254,6 +275,50 @@ public class AssistantActivity extends Activity {
         LinearLayout.LayoutParams below = new LinearLayout.LayoutParams(-1, -2);
         below.topMargin = dp(12);
         card.addView(row, below);
+
+        Button wake = button(WakeService.enabled(this) ? "Hey Ultron is on" : "Turn on Hey Ultron", null);
+        wake.setOnClickListener(v -> toggleWake(wake));
+        LinearLayout.LayoutParams last = new LinearLayout.LayoutParams(-1, dp(48));
+        last.topMargin = dp(8);
+        card.addView(wake, last);
+    }
+
+    // ----- the wake word -----
+
+    private void toggleWake(Button wake) {
+        boolean on = !WakeService.enabled(this);
+        prefs().edit().putBoolean("wake", on).apply();
+        wake.setText(on ? "Hey Ultron is on" : "Turn on Hey Ultron");
+        if (!on) {
+            WakeService.sync(this);
+            answer.setText("Hey Ultron is off.");
+            return;
+        }
+        List<String> missing = new ArrayList<>();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.RECORD_AUDIO);
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            missing.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (missing.isEmpty()) startWake();
+        else requestPermissions(missing.toArray(new String[0]), WAKE);
+    }
+
+    private void startWake() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            answer.setText("Hey Ultron needs the microphone. Allow it in App info.");
+            return;
+        }
+        WakeService.sync(this);
+        if (Settings.canDrawOverlays(this)) {
+            answer.setText("Close this card, then say Hey Ultron.");
+        } else {
+            answer.setText("Allow Glass Launcher to display over other apps, so it can pop up.");
+            open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        }
     }
 
     // ----- the key -----
@@ -375,7 +440,8 @@ public class AssistantActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
-        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) listen();
+        if (request == WAKE) startWake();
+        else if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) listen();
         else answer.setText("Allow the microphone in App info to talk, or type instead.");
     }
 

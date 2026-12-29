@@ -28,7 +28,16 @@ const SWIPE: f32 = 60.0;
 /// The wallpaper is soft, so a small one looks the same and starts much sooner.
 const WALL: (u32, u32) = (360, 780);
 
+/// A folder of the App Library, as positions in the list of apps.
+struct Folder {
+    name: String,
+    apps: Vec<usize>,
+}
+
 pub struct Launcher {
+    folders: Vec<Folder>,
+    /// The folder shown in full.
+    opened: Option<usize>,
     apps: Vec<AppEntry>,
     /// Packages shown in the dock on Home.
     dock: Vec<String>,
@@ -65,11 +74,27 @@ impl Launcher {
         let (blur, bend) = (strength(), strength());
         let island = Island::new(s.next().and_then(|v| v.parse().ok()).unwrap_or(0));
         let mut launcher = Self {
+            folders: Vec::new(), opened: None,
             apps, dock, query: String::new(), page: HOME, controls: Vec::new(), tap: true, glass: None,
             blur, bend, island, wallpaper, shown: None, appearance, tint, open, save, saved: String::new(),
         };
         launcher.saved = launcher.preferences();
         launcher
+    }
+
+    /// Sets the App Library from lines of a folder name and its packages,
+    /// separated by tabs.
+    pub fn set_library(&mut self, library: &str) {
+        self.folders = library
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let name = fields.next()?.to_string();
+                let apps: Vec<usize> =
+                    fields.filter_map(|p| self.apps.iter().position(|a| a.package == p)).collect();
+                (!apps.is_empty()).then_some(Folder { name, apps })
+            })
+            .collect();
     }
 
     fn preferences(&self) -> String {
@@ -199,13 +224,99 @@ impl Launcher {
         self.grid(ui, &first);
     }
 
+    /// The iOS App Library: a search pill over two columns of glass folders.
     fn apps(&mut self, ui: &mut Ui) {
-        let search = ui.add(TextEdit::new(&mut self.query).hint("Search apps"));
+        let width = ui.available_width();
+        let search = ui.add(TextEdit::new(&mut self.query).width(width));
         self.controls.push(search.rect);
-        let q = self.query.to_lowercase();
-        let shown: Vec<usize> =
-            (0..self.apps.len()).filter(|&i| self.apps[i].search.contains(&q)).collect();
-        self.grid(ui, &shown);
+        // The centred title stands in for the hint until there is typing.
+        if self.query.is_empty() && !search.focused {
+            let color = ui.ctx.theme.text_color().alpha(0.7);
+            let text = ui.layout_text("App Library", &TextStyle::new(17.0));
+            let c = search.rect.center();
+            let mut p = ui.painter();
+            p.icon(vec2(c.x - text.size.x / 2.0 - 8.0, c.y), 19.0, Icon::Search, color);
+            let at = Rect::from_center_size(vec2(c.x + 12.0, c.y), text.size);
+            p.text_centered(at, &text, color, 1.0);
+        }
+        if !self.query.is_empty() || self.folders.is_empty() {
+            let q = self.query.to_lowercase();
+            let shown: Vec<usize> =
+                (0..self.apps.len()).filter(|&i| self.apps[i].search.contains(&q)).collect();
+            self.grid(ui, &shown);
+        } else if let Some(folder) = self.opened.and_then(|i| self.folders.get(i)) {
+            let shown = folder.apps.clone();
+            let back = format!("\u{2039}  {}", folder.name);
+            if ui.button(&back).clicked() && self.tap {
+                self.opened = None;
+            }
+            self.grid(ui, &shown);
+        } else {
+            for first in (0..self.folders.len()).step_by(2) {
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - ui.spacing) / 2.0;
+                    for i in first..(first + 2).min(self.folders.len()) {
+                        self.folder(ui, i, w);
+                    }
+                });
+            }
+        }
+    }
+
+    /// One folder: four places. With more than four apps the last place holds
+    /// small icons, and a tap on it shows the whole folder.
+    fn folder(&mut self, ui: &mut Ui, index: usize, w: f32) {
+        let cell = ui.allocate_response(vec2(w, w + 26.0), Sense::Hover);
+        let r = cell.rect;
+        if r.max.y < ui.clip.min.y || r.min.y > ui.clip.max.y {
+            return;
+        }
+        let tile = Rect::from_min_size(r.min, vec2(w, w));
+        let material = ui.ctx.theme.regular;
+        ui.glass(ui.make_id(("folder", index)), tile, Corner::Radius(32.0), material, false);
+
+        let (pad, gap) = (14.0, 12.0);
+        let size = (w - 2.0 * pad - gap) / 2.0;
+        let place = |k: usize, size: f32, gap: f32, from: Vec2| {
+            let at = vec2((k % 2) as f32, (k / 2) as f32) * (size + gap);
+            Rect::from_min_size(from + at, vec2(size, size))
+        };
+        let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
+        let apps = &self.folders[index].apps;
+        let many = apps.len() > 4;
+        let mut show_all = false;
+        for (k, &i) in apps.iter().take(if many { 3 } else { 4 }).enumerate() {
+            let a = &self.apps[i];
+            let icon = place(k, size, gap, tile.min + vec2(pad, pad));
+            let response = ui.interact(ui.make_id(("folder app", index, k)), icon, Sense::Click);
+            if response.clicked() && self.tap {
+                (self.open)(&a.package);
+            }
+            if let Some(image) = a.image {
+                let tint = if response.held { Color::gray(0.6) } else { Color::WHITE };
+                ui.painter().image(icon, size * 0.23, image, uv, tint);
+            }
+        }
+        if many {
+            let cluster = place(3, size, gap, tile.min + vec2(pad, pad));
+            show_all = ui.interact(ui.make_id(("folder more", index)), cluster, Sense::Click).clicked();
+            let small = (size - 6.0) / 2.0;
+            for (k, &i) in apps.iter().skip(3).take(4).enumerate() {
+                if let Some(image) = self.apps[i].image {
+                    ui.painter().image(place(k, small, 6.0, cluster.min), small * 0.23, image, uv, Color::WHITE);
+                }
+            }
+        }
+
+        let name = ui.layout_text(&self.folders[index].name, &TextStyle::new(13.0));
+        let label = Rect::from_min_size(vec2(r.min.x, tile.max.y + 6.0), vec2(w, 18.0));
+        let title = ui.interact(ui.make_id(("folder name", index)), label, Sense::Click);
+        let mut p = ui.painter();
+        p.text_centered(label.translate(vec2(0.0, 1.0)), &name, Color::black(0.45), 1.0);
+        p.text_centered(label, &name, Color::WHITE, 1.0);
+        if (show_all || title.clicked()) && self.tap {
+            self.opened = Some(index);
+        }
     }
 
     fn customize(&mut self, ui: &mut Ui) {
@@ -274,6 +385,9 @@ impl App for Launcher {
     fn update(&mut self, ctx: &mut Context, _: &FrameInfo) {
         let safe = ctx.safe_area;
         self.swipe(ctx);
+        if self.page != APPS {
+            self.opened = None;
+        }
         let base = self.glass.get_or_insert_with(|| ctx.theme.regular.clone()).clone();
         ctx.theme.regular = base;
         ctx.theme.regular.blur *= self.blur;

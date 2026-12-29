@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -37,7 +38,10 @@ import java.io.PrintWriter;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class LauncherActivity extends GlassActivity {
     /** Width and height of an icon in pixels, as in lib.rs. */
@@ -100,6 +104,82 @@ public class LauncherActivity extends GlassActivity {
         } catch (IOException e) {
             android.util.Log.e("launcher", "cannot list apps", e);
         }
+        writeLibrary(pm, apps);
+    }
+
+    /** The folders of the App Library: a name, then its packages, with tabs. */
+    private void writeLibrary(PackageManager pm, List<ResolveInfo> apps) {
+        Map<String, ApplicationInfo> all = new LinkedHashMap<>();
+        for (ResolveInfo r : apps) {
+            all.put(r.activityInfo.packageName, r.activityInfo.applicationInfo);
+        }
+        all.remove(getPackageName());
+
+        Map<String, Long> installed = new HashMap<>();
+        for (String pkg : all.keySet()) {
+            try {
+                installed.put(pkg, pm.getPackageInfo(pkg, 0).firstInstallTime);
+            } catch (PackageManager.NameNotFoundException e) {
+                installed.put(pkg, 0L);
+            }
+        }
+        // Most opened first, then newest.
+        SharedPreferences opens = getSharedPreferences("opens", MODE_PRIVATE);
+        List<String> suggested = new ArrayList<>(all.keySet());
+        Collections.sort(suggested, (a, b) -> {
+            int used = Integer.compare(opens.getInt(b, 0), opens.getInt(a, 0));
+            return used != 0 ? used : Long.compare(installed.get(b), installed.get(a));
+        });
+        // Only apps the user installed count as added.
+        List<String> recent = new ArrayList<>();
+        for (Map.Entry<String, ApplicationInfo> app : all.entrySet()) {
+            if ((app.getValue().flags & ApplicationInfo.FLAG_SYSTEM) == 0) recent.add(app.getKey());
+        }
+        Collections.sort(recent, (a, b) -> Long.compare(installed.get(b), installed.get(a)));
+
+        Map<String, List<String>> folders = new LinkedHashMap<>();
+        folders.put("Suggestions", suggested.subList(0, Math.min(4, suggested.size())));
+        folders.put("Recently Added", recent.subList(0, Math.min(7, recent.size())));
+        for (String name : new String[] {"Social", "Entertainment", "Creativity",
+                "Productivity & Finance", "Games", "News & Travel", "Utilities"}) {
+            folders.put(name, new ArrayList<>());
+        }
+        for (Map.Entry<String, ApplicationInfo> app : all.entrySet()) {
+            folders.get(folderOf(app.getKey(), app.getValue())).add(app.getKey());
+        }
+        try (PrintWriter out = new PrintWriter(getFilesDir() + "/library.tsv", "UTF-8")) {
+            for (Map.Entry<String, List<String>> folder : folders.entrySet()) {
+                out.println(folder.getKey() + "\t" + String.join("\t", folder.getValue()));
+            }
+        } catch (IOException e) {
+            android.util.Log.e("launcher", "cannot write the library", e);
+        }
+    }
+
+    /** By the category the app declares, else by words in its package name. */
+    private static String folderOf(String pkg, ApplicationInfo app) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            switch (app.category) {
+                case ApplicationInfo.CATEGORY_GAME: return "Games";
+                case ApplicationInfo.CATEGORY_AUDIO:
+                case ApplicationInfo.CATEGORY_VIDEO: return "Entertainment";
+                case ApplicationInfo.CATEGORY_IMAGE: return "Creativity";
+                case ApplicationInfo.CATEGORY_SOCIAL: return "Social";
+                case ApplicationInfo.CATEGORY_PRODUCTIVITY: return "Productivity & Finance";
+                case ApplicationInfo.CATEGORY_NEWS:
+                case ApplicationInfo.CATEGORY_MAPS: return "News & Travel";
+                default: break;
+            }
+        }
+        if (pkg.matches(".*(dialer|contacts|messag|mms|whatsapp|telegram|instagram|discord|snapchat).*")) {
+            return "Social";
+        }
+        if (pkg.matches(".*(camera|gallery|photo|editor).*")) return "Creativity";
+        if (pkg.matches(".*(music|video|player|youtube|netflix|spotify).*")) return "Entertainment";
+        if (pkg.matches(".*(bank|pay|wallet|mail|\\.gm$|calendar|docs|notes|drive|office).*")) {
+            return "Productivity & Finance";
+        }
+        return "Utilities";
     }
 
     /**
@@ -301,7 +381,12 @@ public class LauncherActivity extends GlassActivity {
             Intent i = pkg.equals("notifications:")
                     ? new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                     : getPackageManager().getLaunchIntentForPackage(pkg);
-            if (i != null) startActivity(i);
+            if (i == null) return;
+            if (!pkg.equals("notifications:")) {
+                SharedPreferences opens = getSharedPreferences("opens", MODE_PRIVATE);
+                opens.edit().putInt(pkg, opens.getInt(pkg, 0) + 1).apply();
+            }
+            startActivity(i);
         });
     }
 }

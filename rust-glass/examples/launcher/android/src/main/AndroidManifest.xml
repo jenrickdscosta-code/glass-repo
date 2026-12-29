@@ -3,6 +3,10 @@
 
     <!-- Haptic feedback through the vibrator. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The privacy screen covers other apps while the phone leans. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <!-- QuickDrop: Bluetooth finds the other phone, Wi-Fi Direct sends. -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
@@ -92,6 +96,15 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".PrivacyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Covers the screen while the phone leans sideways" />
+        </service>
 
         <!-- Lets the island see and control what is playing. -->
         <service

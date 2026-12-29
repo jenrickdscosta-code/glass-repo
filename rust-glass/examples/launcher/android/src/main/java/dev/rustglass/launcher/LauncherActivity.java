@@ -273,6 +273,7 @@ public class LauncherActivity extends GlassActivity {
     protected void onResume() {
         super.onResume();
         handler.post(status);
+        PrivacyService.sync(this);
         // Someone close by is sharing: open QuickDrop ready to receive.
         watching = Nearby.watch(this, () -> startActivity(new Intent(this, QuickDropActivity.class)
                 .putExtra("receive", true)
@@ -369,6 +370,17 @@ public class LauncherActivity extends GlassActivity {
         }
     }
 
+    private void togglePrivacy() {
+        boolean on = !PrivacyService.enabled(this);
+        PrivacyService.set(this, on);
+        if (on && !Settings.canDrawOverlays(this)) {
+            // It starts when the launcher is back with the permission.
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        }
+        writeStatus();
+    }
+
     private void writeStatus() {
         StringBuilder out = new StringBuilder();
         out.append("twist\t").append(twists).append('\n');
@@ -389,6 +401,8 @@ public class LauncherActivity extends GlassActivity {
                     .append('\t').append(field(data, MediaMetadata.METADATA_KEY_ARTIST))
                     .append('\n');
         }
+        out.append("privacy\t").append(PrivacyService.enabled(this) ? 1 : 0).append('\n');
+        out.append("bank\t").append(MediaListener.hasBankMessage() ? 1 : 0).append('\n');
         String now = out.toString();
         if (now.equals(written)) return;
         File next = new File(getFilesDir(), "island.tmp");
@@ -442,6 +456,14 @@ public class LauncherActivity extends GlassActivity {
 
     public void openApp(String pkg) {
         runOnUiThread(() -> {
+            if (pkg.equals("bank:open")) {
+                MediaListener.openBankMessage();
+                return;
+            }
+            if (pkg.equals("privacy:toggle")) {
+                togglePrivacy();
+                return;
+            }
             if (pkg.startsWith("media:")) {
                 control(pkg);
                 return;

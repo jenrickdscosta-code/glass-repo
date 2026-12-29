@@ -105,6 +105,8 @@ public class QuickDropActivity extends Activity {
     private static final int BLUETOOTH_ON = 3;
     private static final int PICK_FILES = 4;
     private static final int PICK_PHOTO = 5;
+    private static final int CONNECT_PERMISSION = 6;
+    private static final int BLUETOOTH_PROMPT = 7;
 
     private static final UUID SERVICE = UUID.fromString("7b1f0c52-9d0e-4f43-a0f1-5c2d9a7e1b10");
     /** Marks the two bytes of the port in the announcement; no real company. */
@@ -141,7 +143,8 @@ public class QuickDropActivity extends Activity {
         Intent intent = getIntent();
         files = shared(intent);
         showHome(null);
-        if (!files.isEmpty()) start(true);
+        if (files.isEmpty()) askForBluetooth();
+        else start(true);
     }
 
     /** The files of a Share from another app. */
@@ -451,8 +454,25 @@ public class QuickDropActivity extends Activity {
         }
     }
 
+    /** Android's own popup to turn Bluetooth on, as soon as QuickDrop opens. */
+    private void askForBluetooth() {
+        BluetoothAdapter adapter = adapter();
+        if (Build.VERSION.SDK_INT < 29 || adapter == null || adapter.isEnabled()) return;
+        // Android 12 wants this permission before it shows the popup.
+        if (Build.VERSION.SDK_INT >= 31
+                && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.BLUETOOTH_CONNECT}, CONNECT_PERMISSION);
+            return;
+        }
+        startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), BLUETOOTH_PROMPT);
+    }
+
     @Override
     public void onRequestPermissionsResult(int request, String[] names, int[] results) {
+        if (request == CONNECT_PERMISSION) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) askForBluetooth();
+            return;
+        }
         for (String p : permissions()) {
             // Approximate location alone does not let nearby phones be found.
             if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
@@ -473,7 +493,12 @@ public class QuickDropActivity extends Activity {
             else showHome("Turn Wi-Fi on to use QuickDrop.");
             return;
         }
-        if (result != RESULT_OK) return;
+        if (result != RESULT_OK) {
+            if (request == BLUETOOTH_ON || request == BLUETOOTH_PROMPT) {
+                showHome("Turn Bluetooth on to use QuickDrop.");
+            }
+            return;
+        }
         if (request == BLUETOOTH_ON) {
             start(sending);
         } else if (request == PICK_PHOTO && data != null && data.getData() != null) {

@@ -161,7 +161,18 @@ public class LockActivity extends Activity {
             if (e.getActionMasked() == MotionEvent.ACTION_MOVE && Math.abs(from - e.getRawY()) > dp(16)) {
                 v.cancelLongPress();
             }
-            if (e.getActionMasked() == MotionEvent.ACTION_UP && from - e.getRawY() > dp(120)) unlock();
+            // The whole screen follows the finger up, and springs back if let go early.
+            View whole = (View) v.getParent();
+            if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                whole.setTranslationY(Math.min(0, e.getRawY() - from));
+            }
+            if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                if (from - e.getRawY() > dp(120)) {
+                    unlock();
+                }
+                whole.animate().translationY(0).setDuration(380)
+                        .setInterpolator(new android.view.animation.OvershootInterpolator(1.4f)).start();
+            }
             return false;
         });
         view.setContentDescription("Lock screen. Swipe up to unlock, press and hold to change the wallpaper.");

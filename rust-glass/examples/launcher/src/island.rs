@@ -29,6 +29,9 @@ pub struct Island {
     /// none), both as Android last said.
     pub lock: bool,
     pub wall: u64,
+    /// The time and date as Android writes them.
+    pub clock: String,
+    pub date: String,
     media: Option<Media>,
     battery: Option<(u8, bool)>,
     expanded: bool,
@@ -47,6 +50,8 @@ impl Island {
             access: false,
             lock: false,
             wall: 0,
+            clock: String::new(),
+            date: String::new(),
             media: None,
             battery: None,
             expanded: false,
@@ -70,6 +75,7 @@ impl Island {
                     self.twists = Some(count);
                 }
                 ["access", on] => self.access = on == "1",
+                ["clock", time, date] => (self.clock, self.date) = (time.into(), date.into()),
                 ["lock", on] => self.lock = on == "1",
                 ["wall", chosen] => self.wall = chosen.parse().unwrap_or(0),
                 ["battery", level, charging] => {

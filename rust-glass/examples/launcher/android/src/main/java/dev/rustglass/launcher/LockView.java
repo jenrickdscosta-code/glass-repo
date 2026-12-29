@@ -94,33 +94,38 @@ final class LockView extends View {
         canvas.drawText(date, w / 2, top, paint);
         paint.clearShadowLayer();
 
+        // The hour over the minutes, as large as the screen allows.
         clock.setTextAlign(Paint.Align.CENTER);
         clock.setTypeface(heavy);
-        clock.setTextSize(100 * d);
-        // As wide as most of the screen, but never taller than a sixth of it.
-        float fit = 100 * d * (w * 0.82f) / Math.max(1, clock.measureText(time));
-        clock.setTextSize(Math.min(fit, h * 0.19f));
-        float base = top + clock.getTextSize() * 0.92f;
+        clock.setFontFeatureSettings("tnum");
+        clock.setTextSize(Math.min(w * 0.5f, h * 0.17f));
+        int colon = time.indexOf(':');
+        float first = top + clock.getTextSize() * 0.95f;
+        glass(canvas, time.substring(0, colon), w / 2, first, d);
+        glass(canvas, time.substring(colon + 1), w / 2, first + clock.getTextSize() * 0.86f, d);
+    }
 
-        // The glass: the blurred picture through the digits, a wash of white
-        // that fades downwards, and a bright rim.
+    /** Digits of glass: the blurred picture through them, a wash of white that
+     * fades downwards, and a bright rim. */
+    private void glass(Canvas canvas, String digits, float x, float base, float d) {
+        float w = getWidth();
         BitmapShader through = new BitmapShader(soft, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
         Matrix up = new Matrix();
-        up.setScale(w / soft.getWidth(), h / soft.getHeight());
+        up.setScale(w / soft.getWidth(), (float) getHeight() / soft.getHeight());
         // Shifted a little, as a thick pane bends what is behind it.
         up.postTranslate(0, -10 * d);
         through.setLocalMatrix(up);
         clock.setStyle(Paint.Style.FILL);
         clock.setShader(through);
-        canvas.drawText(time, w / 2, base, clock);
+        canvas.drawText(digits, x, base, clock);
         clock.setShader(new LinearGradient(0, base - clock.getTextSize(), 0, base,
                 0xCCFFFFFF, 0x66FFFFFF, Shader.TileMode.CLAMP));
-        canvas.drawText(time, w / 2, base, clock);
+        canvas.drawText(digits, x, base, clock);
         clock.setStyle(Paint.Style.STROKE);
         clock.setStrokeWidth(1.5f * d);
         clock.setShader(new LinearGradient(0, base - clock.getTextSize(), w, base,
                 0xFFFFFFFF, 0x55FFFFFF, Shader.TileMode.MIRROR));
-        canvas.drawText(time, w / 2, base, clock);
+        canvas.drawText(digits, x, base, clock);
         clock.setShader(null);
     }
 }

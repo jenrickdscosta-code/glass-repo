@@ -30,6 +30,7 @@ import android.os.BatteryManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.text.format.DateFormat;
 import android.widget.Toast;
 import android.provider.Settings;
 import android.os.Build;
@@ -42,6 +43,7 @@ import java.io.PrintWriter;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -442,6 +444,10 @@ public class LauncherActivity extends GlassActivity {
         }
         out.append("lock\t").append(LockService.enabled(this) ? 1 : 0).append('\n');
         out.append("wall\t").append(Wallpapers.home(this).lastModified()).append('\n');
+        Date time = new Date();
+        out.append("clock\t")
+                .append(DateFormat.getTimeFormat(this).format(time).replaceAll("(?i) ?[ap]\\.?m\\.?", ""))
+                .append('\t').append(DateFormat.format("EEE, d MMM", time)).append('\n');
         String now = out.toString();
         if (now.equals(written)) return;
         File next = new File(getFilesDir(), "island.tmp");

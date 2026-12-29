@@ -19,6 +19,17 @@ pub struct AppEntry {
 }
 
 const ICON: u32 = 144;
+/// How round an icon's corners are, as a part of its width.
+const ROUND: f32 = 0.27;
+
+/// Columns and rows of a tile of a size.
+fn span(size: u8) -> (usize, usize) {
+    match size {
+        1 => (2, 1),
+        2 => (2, 2),
+        _ => (1, 1),
+    }
+}
 // The pages from left to right.
 const CUSTOMIZE: usize = 0;
 const HOME: usize = 1;
@@ -42,6 +53,12 @@ pub struct Launcher {
     pub photo: Box<dyn FnMut() -> Option<Photo>>,
     /// The photo on screen: which one, its image, its size and if it is dark.
     own: Option<(u64, Option<(ImageId, Vec2, bool)>)>,
+    /// The tiles made larger, by package: 1 wide, 2 large.
+    sizes: Vec<(String, u8)>,
+    /// The tile under a finger and since when, to tell a hold from a tap.
+    held: Option<(usize, f64)>,
+    /// An app whose icon is growing before it opens.
+    launching: Option<(usize, ImageId, Rect, f64)>,
     folders: Vec<Folder>,
     /// The folder shown in full.
     opened: Option<usize>,
@@ -84,7 +101,14 @@ impl Launcher {
         let mut strength = || s.next().and_then(|v| v.parse().ok()).unwrap_or(1.0f32).clamp(0.0, 2.0);
         let (blur, bend) = (strength(), strength());
         let island = Island::new(s.next().and_then(|v| v.parse().ok()).unwrap_or(0));
+        let sizes = s.next().map_or_else(Vec::new, |all| {
+            all.split(',')
+                .filter_map(|one| one.split_once(':'))
+                .filter_map(|(package, size)| Some((package.to_string(), size.parse().ok()?)))
+                .collect()
+        });
         let mut launcher = Self {
+            sizes, held: None, launching: None,
             photo: Box::new(|| None), own: None,
             watch: None, drag: 0.0,
             folders: Vec::new(), opened: None,
@@ -113,7 +137,9 @@ impl Launcher {
     fn preferences(&self) -> String {
         let tint = self.tint.map_or("-".into(), |t| t.to_string());
         let island = self.island.style;
-        format!("{} {} {tint} {} {} {island}", self.wallpaper, self.appearance, self.blur, self.bend)
+        let sizes: Vec<String> = self.sizes.iter().map(|(p, s)| format!("{p}:{s}")).collect();
+        let sizes = sizes.join(",");
+        format!("{} {} {tint} {} {} {island} {sizes}", self.wallpaper, self.appearance, self.blur, self.bend)
     }
 
     /// Turns the page when a finger lifts after a sideways swipe.
@@ -209,9 +235,7 @@ impl Launcher {
                     let a = &self.apps[i];
                     let cell = ui.allocate_response(vec2(w, 88.0), Sense::Click);
                     let r = cell.rect;
-                    if cell.clicked() && self.tap {
-                        (self.open)(&a.package);
-                    }
+                    let clicked = cell.clicked() && self.tap;
                     if r.max.y < ui.clip.min.y || r.min.y > ui.clip.max.y {
                         continue;
                     }
@@ -223,13 +247,18 @@ impl Launcher {
                         let size = 62.0f32.min(w);
                         let icon = Rect::from_min_size(vec2(x - size / 2.0, r.min.y + 4.0), vec2(size, size));
                         let tint = if cell.held { Color::gray(0.6) } else { Color::WHITE };
-                        p.image(icon, size * 0.23, img, uv, tint);
+                        p.image(icon, size * ROUND, img, uv, tint);
                     }
                     let label = Rect::from_min_size(vec2(r.min.x, r.min.y + 69.0), vec2(w, 16.0));
                     // A soft shadow keeps white text readable on light wallpapers.
                     let shadow = Rect::from_min_size(label.min + vec2(0.0, 1.0), vec2(w, 16.0));
                     p.text_centered(shadow, &text, Color::black(0.45), 1.0);
                     p.text_centered(label, &text, Color::WHITE, 1.0);
+                    if clicked {
+                        let size = 62.0f32.min(w);
+                        let from = Rect::from_min_size(vec2(x - size / 2.0, r.min.y + 4.0), vec2(size, size));
+                        self.launch(ui.ctx, i, from);
+                    }
                 }
             });
         }
@@ -244,31 +273,182 @@ impl Launcher {
         // Four fixed places, with equal space around each icon.
         let size = 60.0f32.min((rect.width() - 40.0) / 4.0);
         let gap = (rect.width() - 4.0 * size) / 5.0;
-        let apps = self.dock.iter().filter_map(|p| self.apps.iter().find(|a| &a.package == p));
-        for (i, app) in apps.take(4).enumerate() {
+        let apps: Vec<usize> =
+            self.dock.iter().filter_map(|p| self.apps.iter().position(|a| &a.package == p)).take(4).collect();
+        for (i, at) in apps.into_iter().enumerate() {
             let min = vec2(rect.min.x + gap + i as f32 * (size + gap), rect.min.y + (rect.height() - size) / 2.0);
             let icon = Rect::from_min_size(min, vec2(size, size));
             let id = Id::new(("favourite", i));
             let response = ctx.interact(id, icon, Rect::EVERYTHING, layer, Sense::Click);
             if response.clicked() && self.tap {
-                (self.open)(&app.package);
+                self.launch(ctx, at, icon);
             }
+            let app = &self.apps[at];
             ctx.access_label(id, app.name.as_str());
             if let Some(image) = app.image {
                 let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
                 let tint = if response.held { Color::gray(0.6) } else { Color::WHITE };
-                ctx.painter(layer, Rect::EVERYTHING).image(icon, size * 0.23, image, uv, tint);
+                let press = ctx.animate(id.with("press"), if response.held { 0.88 } else { 1.0 }, Tuning::new(0.28, 0.55));
+                let icon = Rect::from_center_size(icon.center(), vec2(size, size) * press);
+                ctx.painter(layer, Rect::EVERYTHING).image(icon, icon.width() * ROUND, image, uv, tint);
             }
         }
     }
 
+    /// A glass card with the time, then the apps as tiles that can be made
+    /// wide or large by holding one.
     fn home(&mut self, ui: &mut Ui) {
-        // Five rows of the apps that are not in the dock already.
-        let first: Vec<usize> = (0..self.apps.len())
+        let width = ui.available_width();
+        let card = ui.allocate_response(vec2(width, 112.0), Sense::Hover).rect;
+        let material = ui.ctx.theme.regular;
+        ui.glass(ui.make_id("clock"), card, Corner::Radius(34.0), material, false);
+        let time = ui.layout_text(&self.island.clock, &TextStyle::new(52.0).weight(Weight::Bold));
+        let date = ui.layout_text(&self.island.date, &TextStyle::new(15.0).weight(Weight::Semibold));
+        let ink = ui.ctx.theme.text_color();
+        let mut p = ui.painter();
+        p.text(vec2(card.min.x + 22.0, card.center().y - time.size.y / 2.0), &time, ink);
+        let right = card.max.x - 22.0 - date.size.x;
+        p.text(vec2(right, card.center().y - date.size.y / 2.0), &date, ink.alpha(0.75));
+
+        // Tiles take the first free place, row by row.
+        let shown: Vec<usize> = (0..self.apps.len())
             .filter(|&i| !self.dock.contains(&self.apps[i].package))
-            .take(20)
+            .take(16)
             .collect();
-        self.grid(ui, &first);
+        let mut taken: Vec<[bool; 4]> = Vec::new();
+        let mut places = Vec::new();
+        for i in shown {
+            let (across, down) = span(self.size_of(i));
+            let mut row = 0;
+            let column = loop {
+                if taken.len() < row + down {
+                    taken.resize(row + down, [false; 4]);
+                }
+                let free = (0..=4 - across)
+                    .find(|&c| (row..row + down).all(|r| (c..c + across).all(|x| !taken[r][x])));
+                if let Some(column) = free {
+                    break column;
+                }
+                row += 1;
+            };
+            for cells in &mut taken[row..row + down] {
+                cells[column..column + across].fill(true);
+            }
+            places.push((i, column, row, across, down));
+        }
+        let gap = 8.0;
+        let cell = vec2((width - 3.0 * gap) / 4.0, 88.0);
+        let rows = taken.len() as f32;
+        let area = ui.allocate_response(vec2(width, rows * (cell.y + gap)), Sense::Hover).rect;
+        for (i, column, row, across, down) in places {
+            let min = area.min + vec2(column as f32 * (cell.x + gap), row as f32 * (cell.y + gap));
+            let size = vec2(
+                across as f32 * cell.x + (across - 1) as f32 * gap,
+                down as f32 * cell.y + (down - 1) as f32 * gap,
+            );
+            self.tile(ui, i, Rect::from_min_size(min, size), across, down);
+        }
+    }
+
+    fn size_of(&self, app: usize) -> u8 {
+        let package = &self.apps[app].package;
+        self.sizes.iter().find(|s| &s.0 == package).map_or(0, |s| s.1)
+    }
+
+    fn tile(&mut self, ui: &mut Ui, i: usize, r: Rect, across: usize, down: usize) {
+        let id = ui.make_id(("tile", i));
+        let response = ui.interact(id, r, Sense::Click);
+        if response.pressed {
+            self.held = Some((i, ui.ctx.time));
+        }
+        // Holding still changes the size: one place, two wide, or two by two.
+        if response.held && self.tap && let Some((_, since)) = self.held.filter(|h| h.0 == i) {
+            if ui.ctx.time - since >= 0.45 {
+                let package = self.apps[i].package.clone();
+                let next = (self.size_of(i) + 1) % 3;
+                self.sizes.retain(|s| s.0 != package);
+                if next != 0 {
+                    self.sizes.push((package, next));
+                }
+                self.held = None;
+                self.tap = false;
+                ui.ctx.haptic(Feel::Bloom);
+            }
+            ui.ctx.request_repaint();
+        }
+        let press = ui.ctx.animate(
+            id.with("press"),
+            if response.held { 0.9 } else { 1.0 },
+            Tuning::new(0.28, 0.55),
+        );
+        if r.max.y < ui.clip.min.y || r.min.y > ui.clip.max.y {
+            return;
+        }
+        let big = (across, down) != (1, 1);
+        let icon_size = if down == 2 { 96.0 } else { 62.0f32.min(r.width()) };
+        let center = if (across, down) == (2, 1) {
+            vec2(r.min.x + 12.0 + icon_size / 2.0, r.center().y)
+        } else if down == 2 {
+            vec2(r.center().x, r.min.y + 24.0 + icon_size / 2.0)
+        } else {
+            vec2(r.center().x, r.min.y + 4.0 + icon_size / 2.0)
+        };
+        let icon = Rect::from_center_size(center, vec2(icon_size, icon_size) * press);
+        if response.clicked() && self.tap {
+            self.launch(ui.ctx, i, icon);
+        }
+        if big {
+            let fill = if ui.ctx.theme.dark { Color::BLACK } else { Color::WHITE };
+            ui.painter().fill(r, Corner::Radius(28.0), fill.alpha(0.34));
+        }
+        let text = ui.layout_text(&self.apps[i].short, &TextStyle::new(if big { 14.0 } else { 12.0 }));
+        let ink = if big { ui.ctx.theme.text_color() } else { Color::WHITE };
+        let mut p = ui.painter();
+        if let Some(img) = self.apps[i].image {
+            let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
+            p.image(icon, icon.width() * ROUND, img, uv, Color::WHITE);
+        }
+        let label = match (across, down) {
+            (2, 1) => Rect::from_min_size(
+                vec2(icon.max.x + 6.0, r.min.y),
+                vec2(r.max.x - icon.max.x - 12.0, r.height()),
+            ),
+            (_, 2) => Rect::from_min_size(vec2(r.min.x, r.max.y - 44.0), vec2(r.width(), 20.0)),
+            _ => Rect::from_min_size(vec2(r.min.x, r.min.y + 69.0), vec2(r.width(), 16.0)),
+        };
+        if !big {
+            p.text_centered(label.translate(vec2(0.0, 1.0)), &text, Color::black(0.45), 1.0);
+        }
+        p.text_centered(label, &text, ink, 1.0);
+    }
+
+    /// Opens an app by growing its icon over the screen first.
+    fn launch(&mut self, ctx: &mut Context, app: usize, from: Rect) {
+        match self.apps[app].image {
+            Some(image) if !ctx.theme.reduce_motion => {
+                self.launching = Some((app, image, from, ctx.time));
+                ctx.request_repaint();
+            }
+            _ => (self.open)(&self.apps[app].package),
+        }
+    }
+
+    fn grow(&mut self, ctx: &mut Context) {
+        let Some((app, image, from, since)) = self.launching else { return };
+        let t = ((ctx.time - since) / 0.22).clamp(0.0, 1.0) as f32;
+        // Fast at first, gentle at the end.
+        let eased = 1.0 - (1.0 - t).powi(3);
+        let screen = ctx.screen;
+        let rect = from.lerp(&screen, eased);
+        let layer = ctx.layer(Id::new("launch"), Order::Popup);
+        let uv = Rect::from_min_size(vec2(0.0, 0.0), vec2(1.0, 1.0));
+        let corner = rect.width() * ROUND * (1.0 - eased);
+        ctx.painter(layer, Rect::EVERYTHING).image(rect, corner, image, uv, Color::WHITE);
+        if t >= 1.0 {
+            self.launching = None;
+            (self.open)(&self.apps[app].package);
+        }
+        ctx.request_repaint();
     }
 
     /// The iOS App Library: a search pill over two columns of glass folders.
@@ -420,6 +600,26 @@ impl Launcher {
         }
     }
 
+    /// A small glass pill above the dock that leads to the App Library.
+    fn search_pill(&mut self, ctx: &mut Context, center: Vec2) {
+        let layer = ctx.layer(Id::new("search pill"), Order::Bar);
+        let rect = Rect::from_center_size(center, vec2(98.0, 30.0));
+        let id = Id::new("search");
+        let response = ctx.interact(id, rect, Rect::EVERYTHING, layer, Sense::Click);
+        ctx.access_label(id, "Search apps");
+        let mut glass = Glass::new(rect, Corner::Capsule, ctx.theme.regular);
+        ctx.prepare_glass(Id::new("search glass"), &mut glass, false);
+        let ink = ctx.theme.text_color();
+        let text = ctx.text.layout("Search", &TextStyle::new(13.0).weight(Weight::Semibold));
+        let mut p = ctx.painter(layer, Rect::EVERYTHING);
+        p.glass(&glass);
+        p.icon(vec2(center.x - 24.0, center.y), 15.0, Icon::Search, ink);
+        p.text_centered(Rect::from_center_size(center + vec2(9.0, 0.0), text.size), &text, ink, 1.0);
+        if response.clicked() && self.tap {
+            self.page = APPS;
+        }
+    }
+
     /// Three dots that show which page this is.
     fn dots(&self, ctx: &mut Context, center: Vec2) {
         let layer = ctx.layer(Id::new("dots"), Order::Bar);
@@ -471,7 +671,12 @@ impl App for Launcher {
         if self.page == APPS {
             self.dots(ctx, vec2((safe.min.x + safe.max.x) / 2.0, safe.max.y - 18.0));
         } else {
-            self.dots(ctx, vec2((safe.min.x + safe.max.x) / 2.0, dock.min.y - 14.0));
+            let center = vec2((safe.min.x + safe.max.x) / 2.0, dock.min.y - 18.0);
+            if self.page == HOME {
+                self.search_pill(ctx, center);
+            } else {
+                self.dots(ctx, center);
+            }
             self.dock(ctx, dock);
         }
 
@@ -495,6 +700,7 @@ impl App for Launcher {
         self.island.show(ctx, &self.apps, &mut *self.open, self.tap);
         // A swipe that starts on the island does not turn the page.
         self.controls.push(self.island.rect);
+        self.grow(ctx);
 
         let now = self.preferences();
         if now != self.saved {

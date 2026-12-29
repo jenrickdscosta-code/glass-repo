@@ -1,8 +1,11 @@
 package dev.rustglass.launcher;
 
+import android.app.AlertDialog;
+import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
@@ -45,6 +48,28 @@ public class LauncherActivity extends GlassActivity {
         writeApps();
         writeDock();
         super.onCreate(state);
+        askToBeDefault();
+    }
+
+    /** Asks once, on the first start, to be the phone's home app. */
+    private void askToBeDefault() {
+        SharedPreferences prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        if (prefs.getBoolean("asked_default", false)) return;
+        prefs.edit().putBoolean("asked_default", true).apply();
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Android's own popup. It only shows when started for a result.
+            RoleManager roles = getSystemService(RoleManager.class);
+            if (roles.isRoleAvailable(RoleManager.ROLE_HOME) && !roles.isRoleHeld(RoleManager.ROLE_HOME)) {
+                startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), 1);
+            }
+            return;
+        }
+        // Older Android has no popup for this, so ask and open the setting.
+        new AlertDialog.Builder(this)
+                .setMessage("Do you want to make Glass Launcher your default home app?")
+                .setPositiveButton("Yes", (d, w) -> startActivity(new Intent(Settings.ACTION_HOME_SETTINGS)))
+                .setNegativeButton("Not now", null)
+                .show();
     }
 
     private void writeApps() {

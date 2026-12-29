@@ -272,8 +272,10 @@ impl Launcher {
             return;
         }
         let tile = Rect::from_min_size(r.min, vec2(w, w));
-        let material = ui.ctx.theme.regular;
-        ui.glass(ui.make_id(("folder", index)), tile, Corner::Radius(32.0), material, false);
+        // A flat frosted fill, not glass: eight glass tiles are too much for a
+        // phone to scroll smoothly.
+        let fill = if ui.ctx.theme.dark { Color::BLACK } else { Color::WHITE };
+        ui.painter().fill(tile, Corner::Radius(32.0), fill.alpha(0.4));
 
         let (pad, gap) = (14.0, 12.0);
         let size = (w - 2.0 * pad - gap) / 2.0;
